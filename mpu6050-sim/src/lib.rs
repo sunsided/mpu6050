@@ -26,6 +26,11 @@
 //!   register order. A full FIFO drops its oldest bytes and sets `FIFO_OFLOW_INT`. A read of
 //!   `FIFO_COUNT_H` latches the count for `FIFO_COUNT_L`, `FIFO_R_W` does not move the
 //!   register pointer, and `FIFO_RESET` works only while `USER_CTRL.FIFO_EN` is clear.
+//! - the DMP memory: 32 banks of 256 bytes behind `BANK_SEL`, `MEM_START_ADDR` and `MEM_R_W`.
+//!   Each byte through `MEM_R_W` moves `MEM_START_ADDR` on, wrapping within the bank, and
+//!   `MEM_R_W` does not move the register pointer. A reset keeps the memory. The DMP does
+//!   not run: `DMP_EN` changes nothing, and the memory is readable without the device
+//!   awake, unlike on the chip.
 //!
 //! Every register write is logged with the model time ([`Mpu6050Model::writes`]), so tests
 //! can check the order of a bring-up and the delays in between.
@@ -54,8 +59,9 @@ pub use bus::{FakeDelay, FakeI2c, FakeSpi};
 use faults::Faults;
 use fifo::Fifo;
 use mpu6050_registers::{
-    AccelConfig, AccelXoutH, DEFAULT_DEVICE_ADDRESS, FifoCountH, FifoCountL, FifoEn, FifoRW,
-    GyroConfig, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, UserCtrl, WhoAmI,
+    AccelConfig, AccelXoutH, BankSel, DEFAULT_DEVICE_ADDRESS, DMP_BANK_SIZE, FifoCountH,
+    FifoCountL, FifoEn, FifoRW, GyroConfig, IntStatus, MPU6050_WHO_AM_I, MemRW, MemStartAddr,
+    PrgmStartH, PrgmStartL, PwrMgmt1, Register, UserCtrl, WhoAmI,
 };
 
 /// A register write that the model received.
@@ -83,6 +89,9 @@ enum SpiPhase {
 
 /// Bit 7 of the first SPI byte: set for a read, clear for a write.
 const SPI_READ: u8 = 0x80;
+
+/// Size of the modelled DMP memory: all 32 banks that `BANK_SEL.MEM_SEL` selects.
+pub const DMP_MEMORY_SIZE: usize = 32 * 256;
 
 /// `XA_OFFS_H`: the first of the six accelerometer offset registers.
 const ACCEL_OFFSET_REGISTER: u8 = 0x06;
@@ -115,6 +124,8 @@ pub struct Mpu6050Model {
     self_test_response: ([i16; 3], [i16; 3]),
     /// The factory accelerometer offsets, which a reset restores.
     factory_accel_offsets: [i16; 3],
+    /// The DMP memory, [`DMP_MEMORY_SIZE`] bytes, bank after bank.
+    dmp_memory: Vec<u8>,
 }
 
 impl Default for Mpu6050Model {
@@ -139,6 +150,7 @@ impl Mpu6050Model {
             fifo: Fifo::default(),
             self_test_response: ([0; 3], [0; 3]),
             factory_accel_offsets: [0; 3],
+            dmp_memory: vec![0; DMP_MEMORY_SIZE],
         };
         model.reset_registers();
 
@@ -232,6 +244,33 @@ impl Mpu6050Model {
         for (register, byte) in (ACCEL_OFFSET_REGISTER..).zip(bytes) {
             self.set_register(register, byte);
         }
+    }
+
+    /// Returns the DMP memory, [`DMP_MEMORY_SIZE`] bytes, bank after bank.
+    #[must_use]
+    pub fn dmp_memory(&self) -> &[u8] {
+        &self.dmp_memory
+    }
+
+    /// Returns the DMP program start address, from `PRGM_START_H` and `PRGM_START_L`.
+    #[must_use]
+    pub fn dmp_program_start(&self) -> u16 {
+        u16::from_be_bytes([
+            self.register(PrgmStartH::ADDRESS),
+            self.register(PrgmStartL::ADDRESS),
+        ])
+    }
+
+    /// Returns the DMP memory index of `BANK_SEL` and `MEM_START_ADDR`, and moves
+    /// `MEM_START_ADDR` on within the bank.
+    fn next_dmp_index(&mut self) -> usize {
+        let bank = BankSel::from(self.register(BankSel::ADDRESS)).mem_sel();
+        let address = self.register(MemStartAddr::ADDRESS);
+        self.set_register(MemStartAddr::ADDRESS, address.wrapping_add(1));
+
+        usize::from(bank)
+            .saturating_mul(usize::from(DMP_BANK_SIZE))
+            .saturating_add(usize::from(address))
     }
 
     /// Returns the number of bytes in the FIFO, without the side effects of a bus read.
@@ -362,10 +401,10 @@ impl Mpu6050Model {
         self.advance_pointer();
     }
 
-    /// Moves the pointer to the next register. `FIFO_R_W` keeps it, so that a burst
-    /// transfers consecutive FIFO bytes.
+    /// Moves the pointer to the next register. `FIFO_R_W` and `MEM_R_W` keep it, so that a
+    /// burst transfers consecutive FIFO or memory bytes.
     fn advance_pointer(&mut self) {
-        if self.pointer != FifoRW::ADDRESS {
+        if self.pointer != FifoRW::ADDRESS && self.pointer != MemRW::ADDRESS {
             self.pointer = self.pointer.wrapping_add(1);
         }
     }
@@ -377,6 +416,10 @@ impl Mpu6050Model {
             FifoCountH::ADDRESS => self.fifo.read_count_high(),
             FifoCountL::ADDRESS => self.fifo.read_count_low(),
             FifoRW::ADDRESS => self.fifo.pop(),
+            MemRW::ADDRESS => {
+                let index = self.next_dmp_index();
+                self.dmp_memory.get(index).copied().unwrap_or(0)
+            }
             _ => self.data_register(register),
         };
         self.advance_pointer();
@@ -466,6 +509,11 @@ impl Mpu6050Model {
             self.reset_registers();
         } else if register == UserCtrl::ADDRESS {
             self.write_user_ctrl(UserCtrl::from(value));
+        } else if register == MemRW::ADDRESS {
+            let index = self.next_dmp_index();
+            if let Some(byte) = self.dmp_memory.get_mut(index) {
+                *byte = value;
+            }
         } else {
             self.set_register(register, value);
         }
@@ -541,6 +589,31 @@ mod tests {
 
         model.write_register(UserCtrl::ADDRESS, 0x04);
         assert_eq!(model.fifo_len(), 0);
+    }
+
+    /// Checks that a burst through `MEM_R_W` fills the selected bank, wraps within it, keeps
+    /// the register pointer, and reads back.
+    #[test]
+    fn dmp_memory_bursts_stay_in_the_bank() {
+        let mut model = Mpu6050Model::new();
+        model.write_register(BankSel::ADDRESS, 2);
+        model.write_register(MemStartAddr::ADDRESS, 0xFF);
+        model.pointer = MemRW::ADDRESS;
+        for value in [0xA1, 0xA2] {
+            model.write_next(value);
+        }
+
+        assert_eq!(model.pointer, MemRW::ADDRESS);
+        assert_eq!(model.dmp_memory().get(0x2FF), Some(&0xA1));
+        assert_eq!(
+            model.dmp_memory().get(0x200),
+            Some(&0xA2),
+            "wraps within the bank"
+        );
+
+        model.write_register(MemStartAddr::ADDRESS, 0xFF);
+        model.pointer = MemRW::ADDRESS;
+        assert_eq!([model.read_next(), model.read_next()], [0xA1, 0xA2]);
     }
 
     /// Checks that samples need an awake device and that reading `INT_STATUS` clears it.

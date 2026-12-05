@@ -113,6 +113,12 @@
 //! 1.25 to 40 Hz, at 10 to 140 µA (product specification). Together, they wake the host on
 //! motion.
 //!
+//! ## Digital Motion Processor
+//!
+//! [`Mpu6050::load_dmp_program`], [`Mpu6050::read_dmp_memory`] and
+//! [`Mpu6050::write_dmp_memory`] give access to the DMP, and [`Mpu6050::fifo_read_bytes`]
+//! reads its FIFO packets. The crate ships no DMP program; see [`dmp`].
+//!
 //! ## Platforms
 //!
 //! The driver needs only an I²C or SPI bus and a delay provider, through the `embedded-hal`
@@ -176,6 +182,7 @@ pub mod asynch;
 mod blocking;
 mod calibration;
 mod config;
+pub mod dmp;
 mod driver;
 mod error;
 mod fifo;

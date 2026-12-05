@@ -186,3 +186,35 @@ fn self_test_codes_have_a_trim() {
         assert_eq!(trim(&ACCEL_TRIM_LSB, code).is_some(), code != 0);
     }
 }
+
+/// For any address and length, the next DMP memory chunk is 1 to 16 bytes long, no longer
+/// than the rest, inside one bank, and selects the bank and byte of the address.
+#[kani::proof]
+fn dmp_chunks_stay_in_one_bank() {
+    let address: u16 = kani::any();
+    let remaining: usize = kani::any();
+
+    match crate::dmp::next_chunk(address, remaining) {
+        Some(chunk) => {
+            let [bank, offset] = address.to_be_bytes();
+            assert!(chunk.len >= 1 && chunk.len <= crate::dmp::DMP_CHUNK_LEN);
+            assert!(chunk.len <= remaining);
+            assert!(usize::from(offset) + chunk.len <= 256);
+            assert_eq!(chunk.select, [bank, offset]);
+        }
+        None => assert!(remaining == 0 || address > crate::dmp::DMP_MAX_ADDRESS),
+    }
+}
+
+/// For any FIFO count and data, a raw FIFO read never panics and never reports more bytes
+/// than the buffer holds.
+#[kani::proof]
+#[kani::unwind(6)]
+fn fifo_read_bytes_never_panics() {
+    let mut imu = Mpu6050::new(ModelI2c, 0x68);
+    let mut buffer = [0; 4];
+
+    if let Ok(read) = imu.fifo_read_bytes(&mut buffer) {
+        assert!(read <= buffer.len());
+    }
+}

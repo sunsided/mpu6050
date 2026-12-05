@@ -135,9 +135,33 @@ fn check_fifo(bytes: &[u8]) {
     }
 }
 
+/// Writes `bytes` after its first two (the address) to the DMP memory, and checks that they
+/// read back, or that a transfer past the last bank fails.
+fn check_dmp(bytes: &[u8]) {
+    let Some(([high, low], data)) = bytes.split_first_chunk::<2>() else {
+        return;
+    };
+    let address = u16::from_be_bytes([*high, *low]);
+    let model = model_with(&[]);
+    let mut imu = Mpu6050::new(FakeI2c::new(&model), 0x68);
+
+    let result = imu.write_dmp_memory(address, data);
+
+    if usize::from(address) + data.len() > 0x2000 {
+        assert_eq!(result, Err(Error::DmpAddress));
+        return;
+    }
+
+    assert_eq!(result, Ok(()));
+    let mut read = vec![0; data.len()];
+    imu.read_dmp_memory(address, &mut read).unwrap();
+    assert_eq!(read, data);
+}
+
 fuzz_target!(|registers: &[u8]| {
     let model = model_with(registers);
     check_burst(&model);
     check_init(&model);
     check_fifo(registers);
+    check_dmp(registers);
 });

@@ -27,14 +27,22 @@ macro_rules! define_driver {
         use $crate::sample::{RAW_SAMPLE_LEN, RawSample, Sample};
         use $crate::self_test::{self, SelfTestReport, Sums, TrimCodes};
         use $crate::{Error, GYRO_START_UP_MS, RESET_MS, WAKE_UP_MS};
+        use embedded_hal::i2c::Operation as I2cOperation;
         use embedded_hal::spi::Operation;
+        use $crate::dmp::{DMP_CHUNK_LEN, fits, next_chunk};
         use mpu6050_registers::{
-            AccelConfig, AccelFullScale, AccelXoutH, DlpfConfig, FifoCountH, FifoEn, FifoRW,
+            AccelConfig, AccelFullScale, AccelXoutH, BankSel, DlpfConfig, MemRW, PrgmStartH, FifoCountH, FifoEn, FifoRW,
             GyroConfig, GyroFullScale, IntEnable, IntStatus, MPU6050_WHO_AM_I, MotThr, PwrMgmt1,
             PwrMgmt2, Register, WakeFrequency,
             SelfTestX, SignalPathReset, SmplrtDiv, UNFILTERED_GYRO_RATE_HZ, UserCtrl, WhoAmI,
             WritableRegister, XaOffsH, XgOffsUsrH,
         };
+
+        /// Returns `address + len`, for a chunk that [`next_chunk`] planned. Saturates; the
+        /// callers check the range with [`fits`] first.
+        fn advance(address: u16, len: usize) -> u16 {
+            address.saturating_add(u16::try_from(len).unwrap_or(u16::MAX))
+        }
 
         /// Register access over a bus: [`I2cInterface`] or [`SpiInterface`].
         ///
@@ -55,12 +63,21 @@ macro_rules! define_driver {
             /// Returns the bus error if the transfer fails.
             $($async)? fn read_registers(&mut self, start: u8, buffer: &mut [u8]) -> Result<(), Self::Error>;
 
+            /// Writes consecutive registers from `start` on, in one transfer.
+            ///
+            /// # Errors
+            ///
+            /// Returns the bus error if the transfer fails.
+            $($async)? fn write_registers(&mut self, start: u8, data: &[u8]) -> Result<(), Self::Error>;
+
             /// Writes one register.
             ///
             /// # Errors
             ///
             /// Returns the bus error if the transfer fails.
-            $($async)? fn write_register(&mut self, register: u8, value: u8) -> Result<(), Self::Error>;
+            $($async)? fn write_register(&mut self, register: u8, value: u8) -> Result<(), Self::Error> {
+                self.write_registers(register, &[value]) $($await)*
+            }
         }
 
         impl<I: $i2c> Interface for I2cInterface<I> {
@@ -72,8 +89,11 @@ macro_rules! define_driver {
                 self.i2c.write_read(self.address, &[start], buffer) $($await)*
             }
 
-            $($async)? fn write_register(&mut self, register: u8, value: u8) -> Result<(), Self::Error> {
-                self.i2c.write(self.address, &[register, value]) $($await)*
+            $($async)? fn write_registers(&mut self, start: u8, data: &[u8]) -> Result<(), Self::Error> {
+                // Adjacent writes go out as one transfer, without a repeated start.
+                self.i2c
+                    .transaction(self.address, &mut [I2cOperation::Write(&[start]), I2cOperation::Write(data)])
+                    $($await)*
             }
         }
 
@@ -88,8 +108,10 @@ macro_rules! define_driver {
                     $($await)*
             }
 
-            $($async)? fn write_register(&mut self, register: u8, value: u8) -> Result<(), Self::Error> {
-                self.spi.write(&[register & !SPI_READ, value]) $($await)*
+            $($async)? fn write_registers(&mut self, start: u8, data: &[u8]) -> Result<(), Self::Error> {
+                self.spi
+                    .transaction(&mut [Operation::Write(&[start & !SPI_READ]), Operation::Write(data)])
+                    $($await)*
             }
         }
 
@@ -607,6 +629,128 @@ macro_rules! define_driver {
                 self.bus.read_registers(FifoCountH::ADDRESS, &mut count) $($await)* ?;
 
                 Ok(u16::from_be_bytes(count))
+            }
+
+            /// Reads raw bytes from the FIFO into `buffer`, in one burst, and returns how many it
+            /// read: the FIFO length, at most `buffer.len()`.
+            ///
+            /// For FIFO data that [`fifo_read`](Self::fifo_read) does not decode, such as DMP
+            /// packets or the data of the auxiliary I²C master. The caller finds the packet
+            /// boundaries.
+            ///
+            /// # Errors
+            ///
+            /// - [`Error::FifoOverflow`] if the FIFO is full: bytes are lost, so the data no
+            ///   longer starts at a packet boundary. Reset the FIFO, with
+            ///   [`fifo_start`](Self::fifo_start) or `USER_CTRL.FIFO_RESET`.
+            /// - [`Error::Bus`] if a transfer fails. The bytes read are then lost.
+            pub $($async)? fn fifo_read_bytes(&mut self, buffer: &mut [u8]) -> Result<usize, Error<B::Error>> {
+                let count = self.fifo_len() $($await)* ?;
+                if count >= FIFO_SIZE {
+                    return Err(Error::FifoOverflow);
+                }
+
+                let len = buffer.len().min(usize::from(count));
+                let Some(bytes) = buffer.get_mut(..len) else {
+                    return Ok(0);
+                };
+
+                if !bytes.is_empty() {
+                    self.bus.read_registers(FifoRW::ADDRESS, bytes) $($await)* ?;
+                }
+
+                Ok(len)
+            }
+
+            /// Writes `data` to the DMP memory from `address` on.
+            ///
+            /// See [`dmp`](crate::dmp) for the addresses. The device must be awake.
+            ///
+            /// # Errors
+            ///
+            /// - [`Error::DmpAddress`] if the data would reach past
+            ///   [`DMP_MAX_ADDRESS`](crate::dmp::DMP_MAX_ADDRESS). Nothing is written then.
+            /// - [`Error::Bus`] if a transfer fails. The data can then be partly written.
+            pub $($async)? fn write_dmp_memory(&mut self, address: u16, data: &[u8]) -> Result<(), Error<B::Error>> {
+                if !fits(address, data.len()) {
+                    return Err(Error::DmpAddress);
+                }
+
+                let mut address = address;
+                let mut rest = data;
+                while let Some(chunk) = next_chunk(address, rest.len()) {
+                    let (bytes, tail) = rest.split_at_checked(chunk.len).ok_or(Error::DmpAddress)?;
+                    self.bus.write_registers(BankSel::ADDRESS, &chunk.select) $($await)* ?;
+                    self.bus.write_registers(MemRW::ADDRESS, bytes) $($await)* ?;
+                    address = advance(address, chunk.len);
+                    rest = tail;
+                }
+
+                Ok(())
+            }
+
+            /// Reads the DMP memory from `address` on into `buffer`.
+            ///
+            /// See [`dmp`](crate::dmp) for the addresses. The device must be awake.
+            ///
+            /// # Errors
+            ///
+            /// - [`Error::DmpAddress`] if the buffer would reach past
+            ///   [`DMP_MAX_ADDRESS`](crate::dmp::DMP_MAX_ADDRESS). Nothing is read then.
+            /// - [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn read_dmp_memory(&mut self, address: u16, buffer: &mut [u8]) -> Result<(), Error<B::Error>> {
+                if !fits(address, buffer.len()) {
+                    return Err(Error::DmpAddress);
+                }
+
+                let mut address = address;
+                let mut rest = buffer;
+                while let Some(chunk) = next_chunk(address, rest.len()) {
+                    let (bytes, tail) = rest.split_at_mut_checked(chunk.len).ok_or(Error::DmpAddress)?;
+                    self.bus.write_registers(BankSel::ADDRESS, &chunk.select) $($await)* ?;
+                    self.bus.read_registers(MemRW::ADDRESS, bytes) $($await)* ?;
+                    address = advance(address, chunk.len);
+                    rest = tail;
+                }
+
+                Ok(())
+            }
+
+            /// Loads a DMP program: writes `image` to the DMP memory from address 0 on, reads
+            /// each chunk back, and sets the program start address to `start`.
+            ///
+            /// The device must be awake, for example after [`init`](Self::init). The memory is
+            /// volatile: load the program after every power-up. The driver ships no program;
+            /// see [`dmp`](crate::dmp). To run it afterwards, set `USER_CTRL.DMP_EN`, for
+            /// example with [`modify`](Self::modify).
+            ///
+            /// # Errors
+            ///
+            /// - [`Error::DmpAddress`] if the image is larger than the DMP memory.
+            /// - [`Error::DmpVerify`] with the first address of a chunk that reads back
+            ///   different. The start address is not set then.
+            /// - [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn load_dmp_program(&mut self, image: &[u8], start: u16) -> Result<(), Error<B::Error>> {
+                if !fits(0, image.len()) {
+                    return Err(Error::DmpAddress);
+                }
+
+                let mut address = 0_u16;
+                for chunk in image.chunks(DMP_CHUNK_LEN) {
+                    self.write_dmp_memory(address, chunk) $($await)* ?;
+                    let mut readback = [0; DMP_CHUNK_LEN];
+                    let readback = readback.get_mut(..chunk.len()).ok_or(Error::DmpAddress)?;
+                    self.read_dmp_memory(address, readback) $($await)* ?;
+                    if readback != chunk {
+                        return Err(Error::DmpVerify(address));
+                    }
+
+                    address = advance(address, chunk.len());
+                }
+
+                self.bus.write_registers(PrgmStartH::ADDRESS, &start.to_be_bytes()) $($await)* ?;
+
+                Ok(())
             }
 
             /// Reads whole packets from the FIFO into `samples` and returns how many it read.

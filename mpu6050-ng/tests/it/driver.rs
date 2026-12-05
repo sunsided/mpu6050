@@ -461,6 +461,83 @@ driver_tests! {
         assert!(returned_at.abs_diff(last_write_at) >= 30_000_000, "waits for the gyroscopes");
     }
 
+    /// Checks that a DMP program lands in the memory across banks, reads back, and sets the
+    /// start address, on I²C and on SPI.
+    dmp_program_loads_on_both_buses {
+        let image: Vec<u8> = (0..=u8::MAX).cycle().skip(7).take(700).collect();
+        for spi in [false, true] {
+            let model = awake_model();
+            if spi {
+                aw!(Driver::new_spi(FakeSpi::new(&model)).load_dmp_program(&image, 0x0400)).unwrap();
+            } else {
+                aw!(Driver::new(FakeI2c::new(&model), ADDRESS).load_dmp_program(&image, 0x0400)).unwrap();
+            }
+
+            let model = model.borrow();
+            assert_eq!(model.dmp_memory().get(..700), Some(&image[..]), "spi: {spi}");
+            assert_eq!(model.dmp_program_start(), 0x0400);
+        }
+    }
+
+    /// Checks that memory reads and writes split at the bank end and round-trip.
+    dmp_memory_round_trips_across_a_bank {
+        let model = awake_model();
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        let data: Vec<u8> = (1..=20).collect();
+
+        aw!(imu.write_dmp_memory(0x00F8, &data)).unwrap();
+        let mut read = [0; 20];
+        aw!(imu.read_dmp_memory(0x00F8, &mut read)).unwrap();
+
+        assert_eq!(read[..], data[..]);
+        assert_eq!(model.borrow().dmp_memory().get(0x100), Some(&9), "bank 1 starts at byte 9");
+    }
+
+    /// Checks that a transfer past the last bank fails before any write.
+    dmp_memory_ends_at_bank_31 {
+        let model = awake_model();
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+
+        assert_eq!(aw!(imu.write_dmp_memory(0x1FF8, &[0; 9])), Err(Error::DmpAddress));
+        assert_eq!(aw!(imu.load_dmp_program(&[0; 0x2001], 0)), Err(Error::DmpAddress));
+        assert_eq!(model.borrow().writes(), []);
+        aw!(imu.write_dmp_memory(0x1FF8, &[0; 8])).unwrap();
+    }
+
+    /// Checks that a corrupted read-back stops the load before the start address.
+    dmp_load_detects_a_bad_read_back {
+        let model = awake_model();
+        model.borrow_mut().corrupt_read(0, 0x01);
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+
+        let result = aw!(imu.load_dmp_program(&[0x55; 40], 0x0400));
+
+        assert_eq!(result, Err(Error::DmpVerify(0)));
+        assert_eq!(model.borrow().dmp_program_start(), 0);
+    }
+
+    /// Checks that raw FIFO reads return the bytes in order, at most the buffer, and report
+    /// an overflow.
+    fifo_read_bytes_returns_raw_bytes {
+        let model = awake_model();
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        aw!(imu.fifo_start(FifoConfig { accel: true, temperature: false, gyro: false })).unwrap();
+        model.borrow_mut().set_sample([0x0102, 0x0304, 0x0506], 0, [0; 3]);
+
+        let mut bytes = [0; 4];
+        assert_eq!(aw!(imu.fifo_read_bytes(&mut bytes)), Ok(4));
+        assert_eq!(bytes, [1, 2, 3, 4]);
+        let mut rest = [0; 8];
+        assert_eq!(aw!(imu.fifo_read_bytes(&mut rest)), Ok(2));
+        assert_eq!(rest[..2], [5, 6]);
+
+        for _ in 0_u8..200 {
+            model.borrow_mut().set_sample([1; 3], 0, [0; 3]);
+        }
+
+        assert_eq!(aw!(imu.fifo_read_bytes(&mut rest)), Err(Error::FifoOverflow));
+    }
+
     /// Checks register access by type.
     modify_changes_one_field {
         let model = RefCell::new(Mpu6050Model::new());
@@ -503,5 +580,13 @@ fn errors_display_their_cause() {
     assert_eq!(
         Error::<ErrorKind>::FifoOverflow.to_string(),
         "the FIFO overflowed: samples are lost"
+    );
+    assert_eq!(
+        Error::<ErrorKind>::DmpVerify(0x0410).to_string(),
+        "the DMP memory at 0x0410 reads back different"
+    );
+    assert_eq!(
+        Error::<ErrorKind>::DmpAddress.to_string(),
+        "the DMP memory transfer reaches past address 0x1fff"
     );
 }

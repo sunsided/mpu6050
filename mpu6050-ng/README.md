@@ -44,6 +44,10 @@ the rest of the API is the same. The `async` feature adds the same API on
   corrected data, FIFO included.
 - **Interrupts and low power**: the interrupt status, the motion interrupt, and the
   accelerometer cycle mode for wake on motion.
+- **DMP access**: read and write the memory of the Digital Motion Processor, load a program
+  with read-back verification, and read raw FIFO bytes. The crate ships no DMP program: the
+  InvenSense images are proprietary. For orientation, fuse the samples on the host
+  (Madgwick or Mahony).
 
 The [examples](https://github.com/sunsided/mpu6050/tree/main/examples) run on a Raspberry Pi,
 a Raspberry Pi Pico with Embassy, and an STM32F405 with an MPU-6000 on SPI.
@@ -80,6 +84,7 @@ pulses high for each new sample.
 | Self-test formulas | Register map, `SELF_TEST` registers |
 | Self-test tolerance, cycle mode currents, gyroscope start-up time | InvenSense MPU-6000/MPU-6050 Product Specification |
 | Offset registers `XA_OFFS_*`, `XG_OFFS_USR*` | InvenSense application note "MPU Hardware Offset Registers"; InvenSense Motion Driver |
+| DMP registers `BANK_SEL` to `PRGM_START_L`, `DMP_EN`, `DMP_RST`, `DMP_INT` | InvenSense Motion Driver 6.12 (`inv_mpu.c`); i2cdevlib. See [the DMP research](https://github.com/sunsided/mpu6050/blob/main/docs/research/dmp.md) |
 
 ## Features
 
