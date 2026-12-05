@@ -145,6 +145,11 @@ pub use interrupt::*;
 pub use power::*;
 pub use types::*;
 
+/// Doctests for the code examples in README.md (not part of the API).
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme_doctests {}
+
 /// The I²C bus address with the `AD0` pin low. Most breakout boards pull `AD0` low.
 pub const DEFAULT_DEVICE_ADDRESS: u8 = 0x68;
 

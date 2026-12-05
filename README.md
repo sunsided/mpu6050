@@ -13,6 +13,15 @@
 | [`mpu6050-ng`](mpu6050-ng)               | A blocking and async `embedded-hal` driver.              |
 | [`mpu6050-sim`](mpu6050-sim)             | A behavioral model for host tests. Not published.        |
 
+```mermaid
+flowchart LR
+    hal[embedded-hal /<br/>embedded-hal-async] --> ng[mpu6050-ng]
+    regs[mpu6050-registers] --> ng
+    regs --> sim[mpu6050-sim]
+    fake[fake-bus] --> sim
+    sim -. tests, doctests, fuzzing .-> ng
+```
+
 The driver is `mpu6050-ng` because the `mpu6050` name on crates.io belongs to an older,
 unrelated crate.
 

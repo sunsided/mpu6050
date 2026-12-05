@@ -28,6 +28,19 @@
 //! # Ok::<(), mpu6050_ng::Error<embedded_hal::i2c::ErrorKind>>(())
 //! ```
 //!
+//! ## Bring-up
+//!
+//! [`Mpu6050::init`] checks the identity before it writes anything:
+//!
+//! ```mermaid
+//! flowchart LR
+//!     who[read WHO_AM_I] -->|0x68| reset[DEVICE_RESET<br/>wait 100 ms]
+//!     who -->|other| err[Error::UnexpectedDevice]
+//!     reset --> wake[wake up, select clock<br/>wait 10 ms]
+//!     wake --> apply[filter, rate, ranges,<br/>INT pin, interrupts]
+//!     apply --> run[sampling]
+//! ```
+//!
 //! ## Platforms
 //!
 //! The driver needs only an I²C bus and a delay provider, through the `embedded-hal` 1.0
@@ -73,6 +86,11 @@ mod error;
 mod sample;
 #[cfg(kani)]
 mod verification;
+
+/// Doctests for the code examples in README.md (not part of the API).
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+mod readme_doctests {}
 
 pub use blocking::Mpu6050;
 pub use config::Config;

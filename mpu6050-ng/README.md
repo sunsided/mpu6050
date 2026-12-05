@@ -14,6 +14,8 @@
 
 > **Status:** tested against a behavioral model of the chip only, not yet on hardware.
 
+With `i2c` and `delay` from your HAL (not runnable here, as it needs the hardware):
+
 ```rust,ignore
 use mpu6050_ng::{Config, Mpu6050, registers::DEFAULT_DEVICE_ADDRESS};
 
