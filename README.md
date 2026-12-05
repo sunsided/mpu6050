@@ -3,6 +3,7 @@
 [![CI](https://github.com/sunsided/mpu6050/actions/workflows/ci.yml/badge.svg)](https://github.com/sunsided/mpu6050/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/sunsided/mpu6050/graph/badge.svg)](https://codecov.io/gh/sunsided/mpu6050)
 [![License](https://img.shields.io/badge/license-EUPL--1.2%20OR%20MIT%20OR%20Apache--2.0-blue)](#license)
+[![Safety Dance](https://img.shields.io/badge/unsafe-forbidden-success.svg)](https://github.com/rust-secure-code/safety-dance/)
 
 > Platform-agnostic Rust support for the InvenSense MPU-6050 accelerometer and gyroscope.
 
