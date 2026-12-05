@@ -1,0 +1,91 @@
+//! Property tests of the sample path: the burst decode against `i16::from_be_bytes`, and the
+//! scaling for every range.
+
+use core::cell::RefCell;
+use mpu6050_ng::registers::{AccelFullScale, GyroFullScale};
+use mpu6050_ng::{Mpu6050, RawSample};
+use mpu6050_sim::{FakeI2c, Mpu6050Model};
+use proptest::prelude::*;
+
+/// Address of `ACCEL_XOUT_H`, the first of the 14 data registers.
+const ACCEL_XOUT_H: u8 = 0x3B;
+
+/// Returns any accelerometer range.
+fn accel_range() -> impl Strategy<Value = AccelFullScale> {
+    prop_oneof![
+        Just(AccelFullScale::G2),
+        Just(AccelFullScale::G4),
+        Just(AccelFullScale::G8),
+        Just(AccelFullScale::G16),
+    ]
+}
+
+/// Returns any gyroscope range.
+fn gyro_range() -> impl Strategy<Value = GyroFullScale> {
+    prop_oneof![
+        Just(GyroFullScale::Dps250),
+        Just(GyroFullScale::Dps500),
+        Just(GyroFullScale::Dps1000),
+        Just(GyroFullScale::Dps2000),
+    ]
+}
+
+/// Returns any raw sample.
+fn raw_sample() -> impl Strategy<Value = RawSample> {
+    (any::<[i16; 3]>(), any::<i16>(), any::<[i16; 3]>()).prop_map(|(accel, temperature, gyro)| {
+        RawSample {
+            accel,
+            temperature,
+            gyro,
+        }
+    })
+}
+
+/// Returns the full-scale value of a range, as the magnitude of `i16::MIN` in its unit.
+fn full_scale(lsb_per_unit: f32) -> f32 {
+    32_768.0 / lsb_per_unit
+}
+
+proptest! {
+    /// Every burst decodes into the big-endian words in register order.
+    #[test]
+    fn burst_decodes_big_endian_words(bytes in any::<[u8; 14]>()) {
+        let mut model = Mpu6050Model::new();
+        for (register, &byte) in (ACCEL_XOUT_H..).zip(&bytes) {
+            model.set_register(register, byte);
+        }
+
+        let model = RefCell::new(model);
+        let raw = Mpu6050::new(FakeI2c::new(&model), 0x68).read_raw().unwrap();
+
+        let word = |index: usize| i16::from_be_bytes([bytes[2 * index], bytes[2 * index + 1]]);
+        prop_assert_eq!(raw.accel, [word(0), word(1), word(2)]);
+        prop_assert_eq!(raw.temperature, word(3));
+        prop_assert_eq!(raw.gyro, [word(4), word(5), word(6)]);
+    }
+
+    /// Scaled values are finite, keep the sign of the raw value, and stay within full scale.
+    #[test]
+    fn scaled_values_stay_within_full_scale(
+        raw in raw_sample(),
+        accel in accel_range(),
+        gyro in gyro_range(),
+    ) {
+        let sample = raw.scale(accel, gyro);
+        let accel_limit = full_scale(accel.lsb_per_g());
+        let gyro_limit = full_scale(gyro.lsb_per_dps());
+
+        for (value, raw) in sample.accel_g.into_iter().zip(raw.accel) {
+            prop_assert!(value.is_finite() && value.abs() <= accel_limit);
+            prop_assert_eq!(value.signum() < 0.0, raw < 0);
+        }
+
+        for (value, raw) in sample.gyro_dps.into_iter().zip(raw.gyro) {
+            prop_assert!(value.is_finite() && value.abs() <= gyro_limit);
+            prop_assert_eq!(value.signum() < 0.0, raw < 0);
+        }
+
+        // The datasheet range is -40 to 85 °C; the formula spans about -60 to 133 °C.
+        prop_assert!((-60.0..=133.0).contains(&sample.temperature_celsius));
+    }
+}

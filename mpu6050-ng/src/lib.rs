@@ -71,6 +71,8 @@ mod config;
 mod driver;
 mod error;
 mod sample;
+#[cfg(kani)]
+mod verification;
 
 pub use blocking::Mpu6050;
 pub use config::Config;
