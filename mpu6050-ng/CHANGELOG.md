@@ -5,6 +5,8 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/sunsided/mpu6050/compare/v0.2.0...v0.3.0) - 2026-12-05
+
 ### Changed
 
 - [**breaking**] The `registers` re-export is `mpu6050-registers` on `hardware-registers` 0.5.
