@@ -138,6 +138,14 @@ tasks:
     cmds:
       - cargo doc --workspace --all-features --no-deps --open
 
+  deny:
+    desc: Check advisories, licenses, bans and sources
+    preconditions:
+      - sh: cargo deny --version
+        msg: "cargo-deny not found - cargo install --locked cargo-deny"
+    cmds:
+      - cargo deny --all-features check
+
   msrv:
     desc: Check every crate on its declared rust-version
     preconditions:
@@ -194,6 +202,7 @@ tasks:
       - task: test
       - task: test:features
       - task: build:embedded
+      - task: deny
       - task: msrv
 
   clean:
