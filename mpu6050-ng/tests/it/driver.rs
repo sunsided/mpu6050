@@ -7,7 +7,7 @@
 use core::cell::RefCell;
 use embedded_hal::i2c::{ErrorKind, NoAcknowledgeSource};
 use mpu6050_ng::registers::{AccelFullScale, IntPinCfg};
-use mpu6050_ng::{Config, Error};
+use mpu6050_ng::{Config, Error, FifoConfig, RawSample};
 use mpu6050_sim::{FakeDelay, FakeI2c, FakeSpi, Mpu6050Model};
 
 /// Device address that the tests use: `AD0` low.
@@ -242,6 +242,89 @@ driver_tests! {
         assert!(!aw!(imu.data_ready()).unwrap());
     }
 
+    /// Checks that the FIFO returns one packet per sample, in register order, and that the
+    /// sources it leaves out read 0.
+    fifo_collects_packets_in_register_order {
+        let model = awake_model();
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        aw!(imu.fifo_start(FifoConfig::ACCEL_GYRO)).unwrap();
+        for step in 1..=3_i16 {
+            model.borrow_mut().set_sample([step, step.wrapping_neg(), 100], 999, [7, 8, step.wrapping_neg()]);
+        }
+
+        let mut samples = [RawSample::default(); 4];
+        let read = aw!(imu.fifo_read(&mut samples)).unwrap();
+
+        assert_eq!(read, 3);
+        assert_eq!(samples[1].accel, [2, -2, 100]);
+        assert_eq!(samples[1].temperature, 0, "not collected");
+        assert_eq!(samples[2].gyro, [7, 8, -3]);
+        assert_eq!(model.borrow().fifo_len(), 0);
+    }
+
+    /// Checks that `fifo_start` empties a FIFO that already runs: the device ignores a reset
+    /// while the FIFO is enabled, so the driver must stop it first.
+    fifo_start_discards_old_data {
+        let model = awake_model();
+        model.borrow_mut().set_register(0x23, 0xF8);
+        model.borrow_mut().set_register(0x6A, 0x40);
+        model.borrow_mut().set_sample([1; 3], 1, [1; 3]);
+        assert_eq!(model.borrow().fifo_len(), 14);
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+
+        aw!(imu.fifo_start(FifoConfig::ALL)).unwrap();
+
+        assert_eq!(aw!(imu.fifo_len()).unwrap(), 0);
+    }
+
+    /// Checks that an overflow is an error until the next start, because the packet
+    /// boundaries are lost.
+    fifo_overflow_is_an_error_until_restart {
+        let model = awake_model();
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        aw!(imu.fifo_start(FifoConfig::ALL)).unwrap();
+        for _ in 0_u8..80 {
+            model.borrow_mut().set_sample([1; 3], 1, [1; 3]);
+        }
+
+        let mut samples = [RawSample::default(); 8];
+        assert_eq!(aw!(imu.fifo_read(&mut samples)), Err(Error::FifoOverflow));
+        assert_eq!(aw!(imu.fifo_read(&mut samples)), Err(Error::FifoOverflow));
+
+        aw!(imu.fifo_start(FifoConfig::ALL)).unwrap();
+        assert_eq!(aw!(imu.fifo_read(&mut samples)), Ok(0));
+    }
+
+    /// Checks that a read stops at the end of the buffer and leaves the rest in the FIFO.
+    fifo_read_stops_at_the_end_of_the_buffer {
+        let model = awake_model();
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        aw!(imu.fifo_start(FifoConfig::ALL)).unwrap();
+        for _ in 0_u8..5 {
+            model.borrow_mut().set_sample([1; 3], 1, [1; 3]);
+        }
+
+        let mut samples = [RawSample::default(); 2];
+
+        assert_eq!(aw!(imu.fifo_read(&mut samples)), Ok(2));
+        assert_eq!(aw!(imu.fifo_len()), Ok(3 * 14));
+    }
+
+    /// Checks the two-byte count and that a driver without a started FIFO reads nothing.
+    fifo_len_counts_bytes {
+        let model = awake_model();
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        let mut samples = [RawSample::default(); 1];
+        assert_eq!(aw!(imu.fifo_read(&mut samples)), Ok(0), "not started");
+
+        aw!(imu.fifo_start(FifoConfig::ACCEL_GYRO)).unwrap();
+        for _ in 0_u8..25 {
+            model.borrow_mut().set_sample([1; 3], 1, [1; 3]);
+        }
+
+        assert_eq!(aw!(imu.fifo_len()), Ok(300));
+    }
+
     /// Checks register access by type.
     modify_changes_one_field {
         let model = RefCell::new(Mpu6050Model::new());
@@ -281,4 +364,8 @@ fn errors_display_their_cause() {
         "WHO_AM_I is 0x70, not 0x68: not an MPU-6050 or MPU-6000"
     );
     assert!(bus.to_string().starts_with("the bus transfer failed"));
+    assert_eq!(
+        Error::<ErrorKind>::FifoOverflow.to_string(),
+        "the FIFO overflowed: samples are lost"
+    );
 }

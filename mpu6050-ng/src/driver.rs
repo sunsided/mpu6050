@@ -20,14 +20,15 @@ macro_rules! define_driver {
         [$($await:tt)*]
     ) => {
         use $crate::config::Config;
+        use $crate::fifo::{FIFO_SIZE, FifoConfig, MAX_PACKET_LEN};
         use $crate::interface::{I2cInterface, SPI_READ, SpiInterface, sealed::Sealed};
         use $crate::sample::{RAW_SAMPLE_LEN, RawSample, Sample};
         use $crate::{Error, RESET_MS, WAKE_UP_MS};
         use embedded_hal::spi::Operation;
         use mpu6050_registers::{
-            AccelConfig, AccelFullScale, AccelXoutH, GyroConfig, GyroFullScale, IntStatus,
-            MPU6050_WHO_AM_I, PwrMgmt1, Register, SignalPathReset, SmplrtDiv, UserCtrl, WhoAmI,
-            WritableRegister,
+            AccelConfig, AccelFullScale, AccelXoutH, FifoCountH, FifoEn, FifoRW, GyroConfig,
+            GyroFullScale, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, SignalPathReset,
+            SmplrtDiv, UserCtrl, WhoAmI, WritableRegister,
         };
 
         /// Register access over a bus: [`I2cInterface`] or [`SpiInterface`].
@@ -103,6 +104,11 @@ macro_rules! define_driver {
             accel_range: AccelFullScale,
             /// Gyroscope range for [`read_sample`](Self::read_sample).
             gyro_range: GyroFullScale,
+            /// The sources of the FIFO since [`fifo_start`](Self::fifo_start). `None` while
+            /// the driver did not start the FIFO.
+            fifo: Option<FifoConfig>,
+            /// `true` after the FIFO overflowed, until the next [`fifo_start`](Self::fifo_start).
+            fifo_overflowed: bool,
         }
 
         impl<B> Mpu6050<B> {
@@ -112,7 +118,16 @@ macro_rules! define_driver {
                     bus,
                     accel_range: AccelFullScale::G2,
                     gyro_range: GyroFullScale::Dps250,
+                    fifo: None,
+                    fifo_overflowed: false,
                 }
+            }
+
+            /// Converts a raw sample into physical units with the ranges of the last
+            /// [`init`](Self::init), for example a sample from
+            /// [`fifo_read`](Self::fifo_read).
+            pub fn scale(&self, raw: &RawSample) -> Sample {
+                raw.scale(self.accel_range, self.gyro_range)
             }
         }
 
@@ -231,6 +246,8 @@ macro_rules! define_driver {
 
                 self.accel_range = AccelFullScale::G2;
                 self.gyro_range = GyroFullScale::Dps250;
+                self.fifo = None;
+                self.fifo_overflowed = false;
 
                 Ok(())
             }
@@ -305,7 +322,102 @@ macro_rules! define_driver {
             ///
             /// Returns [`Error::Bus`] if the transfer fails.
             pub $($async)? fn read_sample(&mut self) -> Result<Sample, Error<B::Error>> {
-                Ok(self.read_raw() $($await)* ?.scale(self.accel_range, self.gyro_range))
+                let raw = self.read_raw() $($await)* ?;
+
+                Ok(self.scale(&raw))
+            }
+
+            /// Empties the FIFO and starts to collect the sources of `config`, one packet per
+            /// sample.
+            ///
+            /// Stops the FIFO, resets it while it is stopped (the device ignores a reset of a
+            /// running FIFO), selects the sources, and starts it again. This also clears a
+            /// [`Error::FifoOverflow`].
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn fifo_start(&mut self, config: FifoConfig) -> Result<(), Error<B::Error>> {
+                self.modify(|user: UserCtrl| user.with_fifo_en(false)) $($await)* ?;
+                self.write(FifoEn::new()) $($await)* ?;
+                self.modify(|user: UserCtrl| user.with_fifo_reset(true)) $($await)* ?;
+                self.write(config.fifo_en()) $($await)* ?;
+                self.modify(|user: UserCtrl| user.with_fifo_en(true)) $($await)* ?;
+
+                self.fifo = Some(config);
+                self.fifo_overflowed = false;
+
+                Ok(())
+            }
+
+            /// Stops the FIFO. Its content stays until the next [`fifo_start`](Self::fifo_start).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn fifo_stop(&mut self) -> Result<(), Error<B::Error>> {
+                self.write(FifoEn::new()) $($await)* ?;
+                self.modify(|user: UserCtrl| user.with_fifo_en(false)) $($await)* ?;
+                self.fifo = None;
+
+                Ok(())
+            }
+
+            /// Returns the number of bytes in the FIFO.
+            ///
+            /// Reads `FIFO_COUNT_H` and `FIFO_COUNT_L` in one burst: the high byte latches the
+            /// count, so a read of the low byte alone returns an old value.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if the transfer fails.
+            pub $($async)? fn fifo_len(&mut self) -> Result<u16, Error<B::Error>> {
+                let mut count = [0; 2];
+                self.bus.read_registers(FifoCountH::ADDRESS, &mut count) $($await)* ?;
+
+                Ok(u16::from_be_bytes(count))
+            }
+
+            /// Reads whole packets from the FIFO into `samples` and returns how many it read.
+            ///
+            /// Reads at most `samples.len()` packets, and no partial packet. Sources that the
+            /// [`FifoConfig`] leaves out read 0; [`scale`](Self::scale) converts the samples.
+            /// Returns 0 if the driver did not start the FIFO.
+            ///
+            /// # Errors
+            ///
+            /// - [`Error::FifoOverflow`] if the FIFO is full. Samples are lost then, and the
+            ///   packet boundaries are unknown. The error repeats until
+            ///   [`fifo_start`](Self::fifo_start). A FIFO that is exactly full, without loss,
+            ///   gives the same error: the device cannot tell the two cases apart.
+            /// - [`Error::Bus`] if a transfer fails. The packets that were read before the
+            ///   failure are lost.
+            pub $($async)? fn fifo_read(&mut self, samples: &mut [RawSample]) -> Result<usize, Error<B::Error>> {
+                let Some(config) = self.fifo else {
+                    return Ok(0);
+                };
+
+                if self.fifo_overflowed {
+                    return Err(Error::FifoOverflow);
+                }
+
+                let count = self.fifo_len() $($await)* ?;
+                if count >= FIFO_SIZE {
+                    self.fifo_overflowed = true;
+                    return Err(Error::FifoOverflow);
+                }
+
+                let available = usize::from(count).checked_div(config.packet_len()).unwrap_or(0);
+                let packets = available.min(samples.len());
+                let mut buffer = [0; MAX_PACKET_LEN];
+                let packet = buffer.get_mut(..config.packet_len()).unwrap_or_default();
+
+                for sample in samples.iter_mut().take(packets) {
+                    self.bus.read_registers(FifoRW::ADDRESS, packet) $($await)* ?;
+                    *sample = RawSample::from_fifo_packet(config, packet);
+                }
+
+                Ok(packets)
             }
         }
     };

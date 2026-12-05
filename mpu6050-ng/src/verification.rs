@@ -6,7 +6,7 @@
 //! answers, so no unwinding bound is needed.
 
 use crate::sample::{RAW_SAMPLE_LEN, RawSample};
-use crate::{Config, Error, Interface, Mpu6050};
+use crate::{Config, Error, FifoConfig, Interface, Mpu6050};
 use embedded_hal::delay::DelayNs;
 use embedded_hal::i2c::{ErrorKind, ErrorType, I2c, Operation};
 use embedded_hal::spi;
@@ -117,9 +117,11 @@ fn scale_is_finite_and_within_full_scale() {
 /// Checks that `init` succeeds or fails with a bus error, or rejects an identity other than
 /// the MPU-6050 one.
 fn check_init<B: Interface>(mut imu: Mpu6050<B>) {
-    match imu.init(&Config::default(), &mut NoDelay) {
-        Ok(()) | Err(Error::Bus(_)) => {}
-        Err(Error::UnexpectedDevice(identity)) => assert_ne!(identity, MPU6050_WHO_AM_I),
+    let result = imu.init(&Config::default(), &mut NoDelay);
+
+    assert!(!matches!(result, Err(Error::FifoOverflow)));
+    if let Err(Error::UnexpectedDevice(identity)) = result {
+        assert_ne!(identity, MPU6050_WHO_AM_I);
     }
 }
 
@@ -141,4 +143,24 @@ fn spi_init_accepts_only_the_mpu6050_identity() {
 fn read_sample_never_panics() {
     let mut imu = Mpu6050::new(ModelI2c, 0x68);
     let _ = imu.read_sample();
+}
+
+/// Reading the FIFO never panics on any device answer and any source combination, and never
+/// reports more packets than the buffer holds.
+#[kani::proof]
+#[kani::unwind(15)]
+fn fifo_read_never_panics() {
+    let mut imu = Mpu6050::new(ModelI2c, 0x68);
+    let config = FifoConfig {
+        accel: kani::any(),
+        temperature: kani::any(),
+        gyro: kani::any(),
+    };
+
+    if imu.fifo_start(config).is_ok() {
+        let mut samples = [RawSample::default(); 2];
+        if let Ok(read) = imu.fifo_read(&mut samples) {
+            assert!(read <= samples.len());
+        }
+    }
 }

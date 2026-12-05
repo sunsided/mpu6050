@@ -14,7 +14,11 @@
 //! - the reset values of `PWR_MGMT_1` and `WHO_AM_I`, and the reset through `DEVICE_RESET`;
 //! - `INT_STATUS`, which a read clears;
 //! - new samples ([`Mpu6050Model::set_sample`]), which set `DATA_RDY_INT` while the device
-//!   is awake.
+//!   is awake;
+//! - the FIFO: with `USER_CTRL.FIFO_EN`, each sample appends the sources of `FIFO_EN` in
+//!   register order. A full FIFO drops its oldest bytes and sets `FIFO_OFLOW_INT`. A read of
+//!   `FIFO_COUNT_H` latches the count for `FIFO_COUNT_L`, `FIFO_R_W` does not move the
+//!   register pointer, and `FIFO_RESET` works only while `USER_CTRL.FIFO_EN` is clear.
 //!
 //! Every register write is logged with the model time ([`Mpu6050Model::writes`]), so tests
 //! can check the order of a bring-up and the delays in between.
@@ -30,18 +34,21 @@
 //!
 //! ## Not modelled
 //!
-//! Sampling, filters and the sample rate, the FIFO, the auxiliary I²C master, self-test,
-//! motion detection, the `INT` pin, and read-only registers: every register accepts writes.
+//! Sampling, filters and the sample rate, the auxiliary I²C master and its FIFO data,
+//! self-test, motion detection, the offset registers, the `INT` pin, and read-only
+//! registers: every register accepts writes.
 
 mod bus;
 mod faults;
+mod fifo;
 
 pub use bus::{FakeDelay, FakeI2c, FakeSpi};
 
 use faults::Faults;
+use fifo::Fifo;
 use mpu6050_registers::{
-    AccelXoutH, DEFAULT_DEVICE_ADDRESS, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, UserCtrl,
-    WhoAmI,
+    AccelXoutH, DEFAULT_DEVICE_ADDRESS, FifoCountH, FifoCountL, FifoEn, FifoRW, IntStatus,
+    MPU6050_WHO_AM_I, PwrMgmt1, Register, UserCtrl, WhoAmI,
 };
 
 /// A register write that the model received.
@@ -89,6 +96,8 @@ pub struct Mpu6050Model {
     writes: Vec<Write>,
     /// The armed faults.
     faults: Faults,
+    /// The FIFO buffer.
+    fifo: Fifo,
 }
 
 impl Default for Mpu6050Model {
@@ -110,6 +119,7 @@ impl Mpu6050Model {
             now_ns: 0,
             writes: Vec::new(),
             faults: Faults::default(),
+            fifo: Fifo::default(),
         };
         model.reset_registers();
 
@@ -182,6 +192,12 @@ impl Mpu6050Model {
         self.faults = Faults::default();
     }
 
+    /// Returns the number of bytes in the FIFO, without the side effects of a bus read.
+    #[must_use]
+    pub fn fifo_len(&self) -> u16 {
+        self.fifo.len()
+    }
+
     /// Returns `true` while `PWR_MGMT_1.SLEEP` is set.
     #[must_use]
     pub fn is_sleeping(&self) -> bool {
@@ -208,8 +224,40 @@ impl Mpu6050Model {
             self.set_register(register, byte);
         }
 
+        let overflowed = self.push_sample_to_fifo();
         let status = IntStatus::from(self.register(IntStatus::ADDRESS)).with_data_rdy_int(true);
+        let status = if overflowed {
+            status.with_fifo_oflow_int(true)
+        } else {
+            status
+        };
         self.set_register(IntStatus::ADDRESS, status.into());
+    }
+
+    /// Appends the `FIFO_EN` sources of the data registers to the FIFO, in register order,
+    /// if `USER_CTRL.FIFO_EN` is set. Returns `true` if the FIFO overflowed.
+    fn push_sample_to_fifo(&mut self) -> bool {
+        if !UserCtrl::from(self.register(UserCtrl::ADDRESS)).fifo_en() {
+            return false;
+        }
+
+        let sources = FifoEn::from(self.register(FifoEn::ADDRESS));
+        // Data register ranges from 0x3B: accelerometer, temperature, gyroscope X, Y, Z.
+        let ranges = [
+            (sources.accel_fifo_en(), 0x3B..=0x40),
+            (sources.temp_fifo_en(), 0x41..=0x42),
+            (sources.xg_fifo_en(), 0x43..=0x44),
+            (sources.yg_fifo_en(), 0x45..=0x46),
+            (sources.zg_fifo_en(), 0x47..=0x48),
+        ];
+        let bytes: Vec<u8> = ranges
+            .into_iter()
+            .filter(|(enabled, _)| *enabled)
+            .flat_map(|(_, registers)| registers)
+            .map(|register| self.register(register))
+            .collect();
+
+        self.fifo.push(bytes)
     }
 
     /// Handles a start condition. A write starts with the register address.
@@ -269,14 +317,27 @@ impl Mpu6050Model {
     /// Writes the register at the pointer and moves the pointer on.
     fn write_next(&mut self, value: u8) {
         self.write_register(self.pointer, value);
-        self.pointer = self.pointer.wrapping_add(1);
+        self.advance_pointer();
+    }
+
+    /// Moves the pointer to the next register. `FIFO_R_W` keeps it, so that a burst
+    /// transfers consecutive FIFO bytes.
+    fn advance_pointer(&mut self) {
+        if self.pointer != FifoRW::ADDRESS {
+            self.pointer = self.pointer.wrapping_add(1);
+        }
     }
 
     /// Reads the register at the pointer and moves the pointer on.
     fn read_next(&mut self) -> u8 {
         let register = self.pointer;
-        let value = self.register(register);
-        self.pointer = self.pointer.wrapping_add(1);
+        let value = match register {
+            FifoCountH::ADDRESS => self.fifo.read_count_high(),
+            FifoCountL::ADDRESS => self.fifo.read_count_low(),
+            FifoRW::ADDRESS => self.fifo.pop(),
+            _ => self.register(register),
+        };
+        self.advance_pointer();
 
         if register == IntStatus::ADDRESS {
             self.set_register(register, 0);
@@ -295,14 +356,31 @@ impl Mpu6050Model {
 
         if register == PwrMgmt1::ADDRESS && PwrMgmt1::from(value).device_reset() {
             self.reset_registers();
+        } else if register == UserCtrl::ADDRESS {
+            self.write_user_ctrl(UserCtrl::from(value));
         } else {
             self.set_register(register, value);
         }
     }
 
+    /// Writes `USER_CTRL`: `FIFO_RESET` empties the FIFO only while `FIFO_EN` is clear. The
+    /// reset bits clear themselves.
+    fn write_user_ctrl(&mut self, value: UserCtrl) {
+        if value.fifo_reset() && !value.fifo_en() {
+            self.fifo.clear();
+        }
+
+        let stored = value
+            .with_fifo_reset(false)
+            .with_i2c_mst_reset(false)
+            .with_sig_cond_reset(false);
+        self.set_register(UserCtrl::ADDRESS, stored.into());
+    }
+
     /// Sets all registers to their reset values.
     fn reset_registers(&mut self) {
         self.registers = [0; 256];
+        self.fifo.clear();
         self.set_register(PwrMgmt1::ADDRESS, PwrMgmt1::new().into());
         self.set_register(WhoAmI::ADDRESS, MPU6050_WHO_AM_I);
     }
@@ -330,6 +408,24 @@ mod tests {
         assert_eq!(model.register(0x19), 0);
         assert!(model.is_sleeping());
         assert_eq!(model.writes().len(), 3);
+    }
+
+    /// Checks that `FIFO_RESET` empties the FIFO only while `FIFO_EN` is clear, and that the
+    /// reset bit clears itself.
+    #[test]
+    fn fifo_reset_needs_a_stopped_fifo() {
+        let mut model = Mpu6050Model::new();
+        model.set_register(PwrMgmt1::ADDRESS, 0);
+        model.set_register(FifoEn::ADDRESS, 0x08);
+        model.write_register(UserCtrl::ADDRESS, 0x40);
+        model.set_sample([1, 2, 3], 0, [0; 3]);
+
+        model.write_register(UserCtrl::ADDRESS, 0x44);
+        assert_eq!(model.fifo_len(), 6, "ignored while running");
+        assert_eq!(model.register(UserCtrl::ADDRESS), 0x40);
+
+        model.write_register(UserCtrl::ADDRESS, 0x04);
+        assert_eq!(model.fifo_len(), 0);
     }
 
     /// Checks that samples need an awake device and that reading `INT_STATUS` clears it.

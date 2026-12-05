@@ -18,6 +18,9 @@ pub enum Error<E> {
     /// [`Mpu6050::read_sample`](crate::Mpu6050::read_sample) without
     /// [`init`](crate::Mpu6050::init) at your own risk.
     UnexpectedDevice(u8),
+    /// The FIFO is full. Samples are lost, and the data no longer starts at a packet
+    /// boundary. Call `fifo_start` to empty the FIFO and start again.
+    FifoOverflow,
 }
 
 impl<E> From<E> for Error<E> {
@@ -34,6 +37,7 @@ impl<E: fmt::Debug> fmt::Display for Error<E> {
                 f,
                 "WHO_AM_I is {value:#04x}, not {MPU6050_WHO_AM_I:#04x}: not an MPU-6050 or MPU-6000"
             ),
+            Self::FifoOverflow => write!(f, "the FIFO overflowed: samples are lost"),
         }
     }
 }

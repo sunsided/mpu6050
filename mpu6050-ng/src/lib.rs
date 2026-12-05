@@ -42,6 +42,38 @@
 //!     apply --> run[sampling]
 //! ```
 //!
+//! ## FIFO
+//!
+//! At high sample rates, the host cannot read every sample in time. The 1024-byte FIFO
+//! collects them: [`Mpu6050::fifo_start`] selects the sources, and [`Mpu6050::fifo_read`]
+//! returns whole packets. A full FIFO loses data and the packet boundaries with it, so
+//! [`fifo_read`](Mpu6050::fifo_read) then fails with [`Error::FifoOverflow`] until the next
+//! [`fifo_start`](Mpu6050::fifo_start).
+//!
+//! ```
+//! # use core::cell::RefCell;
+//! # use mpu6050_sim::{FakeDelay, FakeI2c, Mpu6050Model};
+//! use mpu6050_ng::{Config, Error, FifoConfig, Mpu6050, RawSample};
+//! # let model = RefCell::new(Mpu6050Model::new());
+//! # let (i2c, mut delay) = (FakeI2c::new(&model), FakeDelay::new(&model));
+//! # let mut imu = Mpu6050::new(i2c, 0x68);
+//! # imu.init(&Config::default(), &mut delay)?;
+//!
+//! imu.fifo_start(FifoConfig::ACCEL_GYRO)?;
+//! # model.borrow_mut().set_sample([0, 0, 16_384], 0, [0; 3]);
+//! let mut batch = [RawSample::default(); 16];
+//! match imu.fifo_read(&mut batch) {
+//!     Ok(count) => {
+//!         for raw in &batch[..count] {
+//!             let sample = imu.scale(raw);
+//!         }
+//!     }
+//!     Err(Error::FifoOverflow) => imu.fifo_start(FifoConfig::ACCEL_GYRO)?,
+//!     Err(error) => return Err(error),
+//! }
+//! # Ok::<(), mpu6050_ng::Error<embedded_hal::i2c::ErrorKind>>(())
+//! ```
+//!
 //! ## Platforms
 //!
 //! The driver needs only an I²C or SPI bus and a delay provider, through the `embedded-hal`
@@ -106,6 +138,7 @@ mod blocking;
 mod config;
 mod driver;
 mod error;
+mod fifo;
 mod interface;
 mod sample;
 #[cfg(kani)]
@@ -119,6 +152,7 @@ mod readme_doctests {}
 pub use blocking::{Interface, Mpu6050};
 pub use config::Config;
 pub use error::Error;
+pub use fifo::{FIFO_SIZE, FifoConfig};
 pub use interface::{I2cInterface, SpiInterface};
 pub use mpu6050_registers as registers;
 pub use sample::{RawSample, Sample};
