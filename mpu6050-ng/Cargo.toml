@@ -6,7 +6,7 @@ keywords = ["embedded-hal-driver", "mpu6050", "mpu6000", "imu", "gyroscope"]
 readme = "README.md"
 # The tests need the unpublished mpu6050-sim crate.
 exclude = ["tests/"]
-version = "0.1.0"
+version = "0.2.0"
 authors.workspace = true
 license.workspace = true
 repository.workspace = true
