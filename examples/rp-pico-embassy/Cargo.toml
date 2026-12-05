@@ -1,0 +1,33 @@
+[package]
+name = "mpu6050-example-rp-pico-embassy"
+description = "MPU-6050 on a Raspberry Pi Pico with Embassy: async I²C, wake on motion"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+# A separate workspace: example dependencies stay out of the driver's lock file and MSRV.
+[workspace]
+
+[dependencies]
+cortex-m-rt = "0.7.7"
+defmt = "1.2.0"
+defmt-rtt = "1.3.1"
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-rp = { version = "0.10.0", features = ["rp2040", "time-driver", "critical-section-impl", "defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt"] }
+mpu6050-ng = { path = "../../mpu6050-ng", features = ["async", "defmt"] }
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+
+[profile.release]
+debug = 2
+lto = true
+opt-level = "s"
+codegen-units = 1
+
+[lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+missing_docs_in_private_items = "warn"

@@ -11,5 +11,7 @@ extend-exclude = [
 # Register names from the MPU-6050 register map: ACCEL_YOUT_H, GYRO_YOUT_L, MOT_THR.
 yout = "yout"
 thr = "thr"
+# HSI: the high-speed internal oscillator of the STM32 (ClockConfig::hsi).
+hsi = "hsi"
 
 [default.extend-identifiers]

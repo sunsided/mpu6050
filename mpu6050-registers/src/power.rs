@@ -22,7 +22,7 @@ pub struct SignalPathReset {
 
 writable_register!(SignalPathReset, 0x68);
 
-/// `USER_CTRL` (0x6A): FIFO, auxiliary I²C master and resets.
+/// `USER_CTRL` (0x6A): FIFO, auxiliary I²C master, DMP and resets.
 #[bitfield(u8)]
 #[derive(PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -34,8 +34,8 @@ pub struct UserCtrl {
     pub i2c_mst_reset: bool,
     /// `FIFO_RESET`: resets the FIFO. Set it while [`fifo_en`](Self::fifo_en) is `false`.
     pub fifo_reset: bool,
-    #[bits(1)]
-    __: u8,
+    /// `DMP_RESET`: resets the DMP. Not in the register map; see [`BankSel`](crate::BankSel).
+    pub dmp_reset: bool,
     /// `I2C_IF_DIS`: MPU-6000 only, selects SPI. Always `false` on the MPU-6050.
     pub i2c_if_dis: bool,
     /// `I2C_MST_EN`: enables the auxiliary I²C master. Otherwise, the auxiliary bus follows
@@ -43,8 +43,8 @@ pub struct UserCtrl {
     pub i2c_mst_en: bool,
     /// `FIFO_EN`: enables the FIFO.
     pub fifo_en: bool,
-    #[bits(1)]
-    __: u8,
+    /// `DMP_EN`: runs the DMP. Not in the register map; see [`BankSel`](crate::BankSel).
+    pub dmp_en: bool,
 }
 
 writable_register!(UserCtrl, 0x6A);

@@ -1,10 +1,12 @@
 //! # MPU-6050 registers
 //!
-//! A typed map of all registers in the MPU-6000/MPU-6050 register map, revision 4.0.
+//! A typed map of all registers in the MPU-6000/MPU-6050 register map, revision 4.0, plus two
+//! groups that the map does not list: the hardware offset registers (see [`XaOffsH`]) and the
+//! DMP registers (see [`BankSel`]).
 //! Each register is a type with its address and its fields. Registers with fields use
 //! [`bitfield_struct`]. Registers that hold one byte of a larger value wrap a `u8`.
 //!
-//! The map has no banks. All registers can be read. Registers that the map marks as read-only
+//! The registers have no banks; only the DMP memory behind [`MemRW`] has. All registers can be read. Registers that the map marks as read-only
 //! do not implement [`WritableRegister`].
 //!
 //! ## Wire format
@@ -131,17 +133,21 @@ macro_rules! byte_register {
 
 mod config;
 mod data;
+mod dmp;
 mod fifo;
 mod i2c_master;
 mod interrupt;
+mod offset;
 mod power;
 mod types;
 
 pub use config::*;
 pub use data::*;
+pub use dmp::*;
 pub use fifo::*;
 pub use i2c_master::*;
 pub use interrupt::*;
+pub use offset::*;
 pub use power::*;
 pub use types::*;
 

@@ -6,7 +6,7 @@
 version: 2
 updates:
   - package-ecosystem: cargo
-    directories: ["/", "/fuzz"]
+    directories: ["/", "/fuzz", "/examples/linux-i2c", "/examples/rp-pico-embassy", "/examples/stm32f4-spi"]
     schedule:
       interval: weekly
     cooldown:

@@ -1,4 +1,4 @@
-# InvenSense MPU-6050 Driver
+# InvenSense MPU-6050 and MPU-6000 Driver
 
 [![Crates.io][crates-image]][crates-link]
 [![Docs][docs-image]][docs-link]
@@ -9,8 +9,8 @@
 [![Apache 2.0 licensed][license-apache-image]][license-apache-link]
 [![MIT licensed][license-mit-image]][license-mit-link]
 
-> A platform-agnostic `no_std` driver for the InvenSense MPU-6050 accelerometer and
-> gyroscope, blocking and async.
+> A platform-agnostic `no_std` driver for the InvenSense MPU-6050 and MPU-6000
+> accelerometers and gyroscopes, on I²C and SPI, blocking and async.
 
 > **Status:** tested against a behavioral model of the chip only, not yet on hardware.
 
@@ -27,18 +27,40 @@ if imu.data_ready()? {
 }
 ```
 
-The `async` feature adds the same API on `embedded-hal-async` in `mpu6050_ng::asynch`.
+For the MPU-6000 on SPI, `Mpu6050::new_spi(spi)` takes an `embedded_hal::spi::SpiDevice`;
+the rest of the API is the same. The `async` feature adds the same API on
+`embedded-hal-async` in `mpu6050_ng::asynch`.
 `read`, `write` and `modify` give typed access to every register.
+
+## What it does
+
+- **Bring-up**: identity check, reset, wake-up, and range, filter and sample rate in one
+  `Config`; `Config::set_sample_rate_hz` picks the divider for a rate in Hz.
+- **Samples**: one 14-byte burst, raw or scaled to g, °/s and °C.
+- **FIFO**: packets of any source combination, with overflow detection. After an overflow
+  the data is misaligned, so the driver returns `Error::FifoOverflow` instead of garbage.
+- **Self-test** against the factory trim of each axis, with the datasheet's ±14 % limit.
+- **Calibration** into the hardware offset registers, so the device itself outputs
+  corrected data, FIFO included.
+- **Interrupts and low power**: the interrupt status, the motion interrupt, and the
+  accelerometer cycle mode for wake on motion.
+- **DMP access**: read and write the memory of the Digital Motion Processor, load a program
+  with read-back verification, and read raw FIFO bytes. The crate ships no DMP program: the
+  InvenSense images are proprietary. For orientation, fuse the samples on the host
+  (Madgwick or Mahony).
+
+The [examples](https://github.com/sunsided/mpu6050/tree/main/examples) run on a Raspberry Pi,
+a Raspberry Pi Pico with Embassy, and an STM32F405 with an MPU-6000 on SPI.
 
 ## Platforms
 
-The driver needs only the `embedded-hal` 1.0 `I2c` and `DelayNs` traits. It does not allocate
+The driver needs only the `embedded-hal` 1.0 `I2c` or `SpiDevice` trait, and `DelayNs`. It does not allocate
 and does not use atomics.
 
 | Platform | Driver | Bus and delay |
 |----------|--------|---------------|
-| Bare-metal HALs: `esp-hal`, `stm32f4xx-hal`, `rp2040-hal`, `rp235x-hal`, `nrf-hal`, `atsamd-hal` | `Mpu6050` | The HAL's blocking I²C peripheral and delay |
-| Embassy: `embassy-stm32`, `embassy-rp`, `embassy-nrf`, `esp-hal` in async mode | `asynch::Mpu6050` | The async I²C driver and `embassy_time::Delay` |
+| Bare-metal HALs: `esp-hal`, `stm32f4xx-hal`, `rp2040-hal`, `rp235x-hal`, `nrf-hal`, `atsamd-hal` | `Mpu6050` | The HAL's blocking I²C or SPI peripheral and delay |
+| Embassy: `embassy-stm32`, `embassy-rp`, `embassy-nrf`, `esp-hal` in async mode | `asynch::Mpu6050` | The async I²C or SPI driver and `embassy_time::Delay` |
 | RTIC | Either | The HAL's types |
 | Linux, such as a Raspberry Pi: `linux-embedded-hal` | `Mpu6050` | `I2cdev` and `Delay` |
 
@@ -49,14 +71,20 @@ or `embassy-embedded-hal::shared_bus` for the async driver.
 
 ## Wiring
 
-Connect `SDA`, `SCL`, `VCC` and `GND`. The address is `0x68` with `AD0` low and `0x69` with
-`AD0` high. `INT` is optional: by default it pulses high for each new sample.
+On I²C, connect `SDA`, `SCL`, `VCC` and `GND`. The address is `0x68` with `AD0` low and
+`0x69` with `AD0` high. On SPI (MPU-6000 only), connect `SCLK`, `SDI`, `SDO`, `/CS`, `VCC`
+and `GND`, and run the bus in mode 0 or 3 at up to 1 MHz. `INT` is optional: by default it
+pulses high for each new sample.
 
 ## Sources
 
 | Fact | Source |
 |------|--------|
 | Registers, fields and reset values | InvenSense MPU-6000/MPU-6050 Register Map and Descriptions, revision 4.0 |
+| Self-test formulas | Register map, `SELF_TEST` registers |
+| Self-test tolerance, cycle mode currents, gyroscope start-up time | InvenSense MPU-6000/MPU-6050 Product Specification |
+| Offset registers `XA_OFFS_*`, `XG_OFFS_USR*` | InvenSense application note "MPU Hardware Offset Registers"; InvenSense Motion Driver |
+| DMP registers `BANK_SEL` to `PRGM_START_L`, `DMP_EN`, `DMP_RST`, `DMP_INT` | InvenSense Motion Driver 6.12 (`inv_mpu.c`); i2cdevlib. See [the DMP research](https://github.com/sunsided/mpu6050/blob/main/docs/research/dmp.md) |
 
 ## Features
 

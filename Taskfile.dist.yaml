@@ -232,11 +232,27 @@ tasks:
       - task: msrv
       - task: fuzz:build
       - task: fuzz:lint
+      - task: examples
       - task: kani
+
+  examples:
+    desc: Lint and build the examples for their targets, and print their sizes
+    vars:
+      EXAMPLES: linux-i2c rp-pico-embassy stm32f4-spi
+    cmds:
+      - for: { var: EXAMPLES, split: ' ' }
+        cmd: |
+          cd examples/{{.ITEM}}
+          cargo fmt --check
+          cargo clippy --release --locked -- -D warnings
+          cargo build --release --locked
+          find target -path '*/release/mpu6050-example-*' -type f -perm -u+x | head -1 | xargs llvm-size
 
   clean:
     desc: Remove build output
     cmds:
       - cargo clean
+      - for: [linux-i2c, rp-pico-embassy, stm32f4-spi]
+        cmd: cargo clean --manifest-path examples/{{.ITEM}}/Cargo.toml
       - task: fuzz:clean
       - rm -f lcov.info
