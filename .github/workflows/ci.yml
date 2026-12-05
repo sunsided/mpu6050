@@ -219,15 +219,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: examples/${{ matrix.example }}
-      # Each example is its own workspace; its .cargo/config.toml selects the target.
+      # Each example is its own workspace; its .cargo/config.toml selects the target. No
+      # --locked: a release bumps the path dependencies, and their lock entries follow. The
+      # other dependencies stay at their locked versions.
       - run: cargo fmt --check
-      - run: cargo clippy --release --locked -- -D warnings
+      - run: cargo clippy --release -- -D warnings
       - name: Report the binary size
         env:
           EXAMPLE: ${{ matrix.example }}
           TARGET: ${{ matrix.target }}
         run: |
-          cargo build --release --locked
+          cargo build --release
           size="$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/llvm-size"
           {
             echo "### $EXAMPLE ($TARGET)"
