@@ -12,7 +12,10 @@
 > A platform-agnostic `no_std` driver for the InvenSense MPU-6050 and MPU-6000
 > accelerometers and gyroscopes, on I²C and SPI, blocking and async.
 
-> **Status:** tested against a behavioral model of the chip only, not yet on hardware.
+> **Status:** runs on hardware: an MPU-6050 module on an ESP32-C3, on I²C at 100 kHz, with
+> `init` and `read_sample` paced by the data-ready interrupt. SPI, the FIFO, the self-test,
+> calibration, the motion interrupt, cycle mode and DMP access are tested against a behavioral
+> model of the chip only.
 
 With `i2c` and `delay` from your HAL (not runnable here, as it needs the hardware):
 
