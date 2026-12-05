@@ -641,12 +641,19 @@ macro_rules! define_driver {
             /// # Errors
             ///
             /// - [`Error::FifoOverflow`] if the FIFO is full: bytes are lost, so the data no
-            ///   longer starts at a packet boundary. Reset the FIFO, with
-            ///   [`fifo_start`](Self::fifo_start) or `USER_CTRL.FIFO_RESET`.
+            ///   longer starts at a packet boundary. As with [`fifo_read`](Self::fifo_read),
+            ///   the error repeats until [`fifo_start`](Self::fifo_start), even if a read
+            ///   drained the FIFO in between. For DMP packets, restart with
+            ///   [`FifoConfig::default`]: no sensor sources, only the DMP writes to the FIFO.
             /// - [`Error::Bus`] if a transfer fails. The bytes read are then lost.
             pub $($async)? fn fifo_read_bytes(&mut self, buffer: &mut [u8]) -> Result<usize, Error<B::Error>> {
+                if self.fifo_overflowed {
+                    return Err(Error::FifoOverflow);
+                }
+
                 let count = self.fifo_len() $($await)* ?;
                 if count >= FIFO_SIZE {
+                    self.fifo_overflowed = true;
                     return Err(Error::FifoOverflow);
                 }
 

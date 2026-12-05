@@ -517,7 +517,7 @@ driver_tests! {
     }
 
     /// Checks that raw FIFO reads return the bytes in order, at most the buffer, and report
-    /// an overflow.
+    /// an overflow until the next `fifo_start`.
     fifo_read_bytes_returns_raw_bytes {
         let model = awake_model();
         let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
@@ -536,6 +536,11 @@ driver_tests! {
         }
 
         assert_eq!(aw!(imu.fifo_read_bytes(&mut rest)), Err(Error::FifoOverflow));
+        let mut drain = [0; 1024];
+        assert_eq!(aw!(imu.fifo_read_bytes(&mut drain)), Err(Error::FifoOverflow), "latched");
+
+        aw!(imu.fifo_start(FifoConfig::default())).unwrap();
+        assert_eq!(aw!(imu.fifo_read_bytes(&mut rest)), Ok(0), "restarted, empty");
     }
 
     /// Checks register access by type.
