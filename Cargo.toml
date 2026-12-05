@@ -3,6 +3,7 @@ resolver = "3"
 members = ["mpu6050-registers", "mpu6050-ng", "mpu6050-sim"]
 
 [workspace.package]
+# Only the unpublished mpu6050-sim uses it; the published crates have their own versions.
 version = "0.1.0"
 authors = ["Markus Mayer <widemeadows@gmail.com>"]
 license = "EUPL-1.2 OR MIT OR Apache-2.0"

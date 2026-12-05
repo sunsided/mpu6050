@@ -16,5 +16,3 @@ workspace = true
 fake-bus.workspace = true
 mpu6050-registers.workspace = true
 
-[package.metadata.release]
-release = false

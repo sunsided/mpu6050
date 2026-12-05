@@ -218,25 +218,6 @@ tasks:
       - cmd: cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info {{.CLI_ARGS}}
         if: '[ "{{.NEXTEST}}" = "no" ]'
 
-  release:dry-run:
-    desc: Show what a release would do (LEVEL=patch|minor|major or an exact version)
-    requires:
-      vars: [LEVEL]
-    preconditions: &cargo-release
-      - sh: command -v cargo-release
-        msg: "cargo-release not found - cargo install cargo-release"
-    cmds:
-      - cargo release {{.LEVEL}} --workspace
-
-  release:
-    desc: Bump, commit, tag and push vX.Y.Z; CI then publishes to crates.io and creates the GitHub Release
-    requires:
-      vars: [LEVEL]
-    preconditions: *cargo-release
-    prompt: "This pushes a release tag, which publishes the crates to crates.io. Continue?"
-    cmds:
-      - cargo release {{.LEVEL}} --workspace --execute
-
   ci:
     desc: Run the CI checks locally (mirrors .github/workflows/ci.yml)
     cmds:
