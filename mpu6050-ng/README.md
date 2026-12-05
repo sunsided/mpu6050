@@ -32,6 +32,22 @@ the rest of the API is the same. The `async` feature adds the same API on
 `embedded-hal-async` in `mpu6050_ng::asynch`.
 `read`, `write` and `modify` give typed access to every register.
 
+## What it does
+
+- **Bring-up**: identity check, reset, wake-up, and range, filter and sample rate in one
+  `Config`; `Config::set_sample_rate_hz` picks the divider for a rate in Hz.
+- **Samples**: one 14-byte burst, raw or scaled to g, °/s and °C.
+- **FIFO**: packets of any source combination, with overflow detection. After an overflow
+  the data is misaligned, so the driver returns `Error::FifoOverflow` instead of garbage.
+- **Self-test** against the factory trim of each axis, with the datasheet's ±14 % limit.
+- **Calibration** into the hardware offset registers, so the device itself outputs
+  corrected data, FIFO included.
+- **Interrupts and low power**: the interrupt status, the motion interrupt, and the
+  accelerometer cycle mode for wake on motion.
+
+The [examples](https://github.com/sunsided/mpu6050/tree/main/examples) run on a Raspberry Pi,
+a Raspberry Pi Pico with Embassy, and an STM32F405 with an MPU-6000 on SPI.
+
 ## Platforms
 
 The driver needs only the `embedded-hal` 1.0 `I2c` or `SpiDevice` trait, and `DelayNs`. It does not allocate
@@ -61,6 +77,9 @@ pulses high for each new sample.
 | Fact | Source |
 |------|--------|
 | Registers, fields and reset values | InvenSense MPU-6000/MPU-6050 Register Map and Descriptions, revision 4.0 |
+| Self-test formulas | Register map, `SELF_TEST` registers |
+| Self-test tolerance, cycle mode currents, gyroscope start-up time | InvenSense MPU-6000/MPU-6050 Product Specification |
+| Offset registers `XA_OFFS_*`, `XG_OFFS_USR*` | InvenSense application note "MPU Hardware Offset Registers"; InvenSense Motion Driver |
 
 ## Features
 
