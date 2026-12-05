@@ -132,6 +132,39 @@ driver_tests! {
         );
     }
 
+    /// Checks that a device that drops off the bus at any point of the bring-up gives a bus
+    /// error, and that the driver writes nothing after the failed transfer.
+    init_stops_at_the_first_nack {
+        // The bring-up has 9 transfers: one write-read (2 starts) and 8 writes.
+        for good_starts in 0..10 {
+            let model = RefCell::new(Mpu6050Model::new());
+            model.borrow_mut().nack_after(good_starts);
+            let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+
+            let result = aw!(imu.init(&Config::default(), &mut FakeDelay::new(&model)));
+
+            assert_eq!(
+                result,
+                Err(Error::Bus(ErrorKind::NoAcknowledge(NoAcknowledgeSource::Address))),
+                "NACK after {good_starts} starts"
+            );
+            let completed_writes = usize::try_from(good_starts.saturating_sub(2)).unwrap();
+            assert_eq!(model.borrow().writes().len(), completed_writes);
+        }
+    }
+
+    /// Checks that a corrupted identity byte stops the bring-up before any write.
+    corrupted_identity_is_rejected {
+        let model = RefCell::new(Mpu6050Model::new());
+        model.borrow_mut().corrupt_read(0, 0x01);
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+
+        let result = aw!(imu.init(&Config::default(), &mut FakeDelay::new(&model)));
+
+        assert_eq!(result, Err(Error::UnexpectedDevice(0x69)));
+        assert_eq!(model.borrow().writes(), []);
+    }
+
     /// Checks the decoding and scaling of a burst read.
     read_sample_decodes_big_endian_values {
         let model = awake_model();

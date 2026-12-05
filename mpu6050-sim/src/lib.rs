@@ -16,15 +16,26 @@
 //! Every register write is logged with the model time ([`Mpu6050Model::writes`]), so tests
 //! can check the order of a bring-up and the delays in between.
 //!
+//! ## Faults
+//!
+//! The model fails on request, so tests can cover the error paths of a driver:
+//!
+//! - [`Mpu6050Model::nack_after`] NACKs every start condition after a number of good ones,
+//!   as a device does that loses power or drops off the bus;
+//! - [`Mpu6050Model::corrupt_read`] flips bits in one read byte, as noise on the bus does;
+//! - [`Mpu6050Model::set_register`] on `WHO_AM_I` gives a clone or another device.
+//!
 //! ## Not modelled
 //!
 //! Sampling, filters and the sample rate, the FIFO, the auxiliary I²C master, self-test,
 //! motion detection, the `INT` pin, and read-only registers: every register accepts writes.
 
 mod bus;
+mod faults;
 
 pub use bus::{FakeDelay, FakeI2c};
 
+use faults::Faults;
 use mpu6050_registers::{
     AccelXoutH, DEFAULT_DEVICE_ADDRESS, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, WhoAmI,
 };
@@ -55,6 +66,8 @@ pub struct Mpu6050Model {
     now_ns: u64,
     /// All register writes, oldest first.
     writes: Vec<Write>,
+    /// The armed faults.
+    faults: Faults,
 }
 
 impl Default for Mpu6050Model {
@@ -74,6 +87,7 @@ impl Mpu6050Model {
             awaiting_pointer: false,
             now_ns: 0,
             writes: Vec::new(),
+            faults: Faults::default(),
         };
         model.reset_registers();
 
@@ -129,6 +143,23 @@ impl Mpu6050Model {
         self.now_ns = self.now_ns.saturating_add(ns);
     }
 
+    /// NACKs every I²C start condition after `starts` acknowledged ones, until
+    /// [`clear_faults`](Self::clear_faults). A write-read has two start conditions.
+    pub fn nack_after(&mut self, starts: u32) {
+        self.faults.nack_after(starts);
+    }
+
+    /// Corrupts one read byte with an XOR of `mask`: `after` read bytes pass unchanged, the next one is
+    /// corrupted. The fault then disarms itself.
+    pub fn corrupt_read(&mut self, after: u32, mask: u8) {
+        self.faults.corrupt_read(after, mask);
+    }
+
+    /// Disarms all faults.
+    pub fn clear_faults(&mut self) {
+        self.faults = Faults::default();
+    }
+
     /// Returns `true` while `PWR_MGMT_1.SLEEP` is set.
     #[must_use]
     pub fn is_sleeping(&self) -> bool {
@@ -161,6 +192,10 @@ impl Mpu6050Model {
 
     /// Handles a start condition. A write starts with the register address.
     fn i2c_start(&mut self, is_read: bool) -> bool {
+        if self.faults.nacks_start() {
+            return false;
+        }
+
         self.awaiting_pointer = !is_read;
         true
     }
@@ -188,7 +223,7 @@ impl Mpu6050Model {
             self.set_register(register, 0);
         }
 
-        value
+        self.faults.pass_read(value)
     }
 
     /// Writes a register over the bus: logs it, and resets the device on `DEVICE_RESET`.
