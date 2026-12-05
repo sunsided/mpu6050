@@ -95,11 +95,19 @@ impl Mpu6050Model {
 
     /// Returns the value of a register, without the side effects of a bus read.
     #[must_use]
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a u8 index is below 256, the length of the register array"
+    )]
     pub fn register(&self, register: u8) -> u8 {
         self.registers[usize::from(register)]
     }
 
     /// Sets a register, without the side effects or the log entry of a bus write.
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "a u8 index is below 256, the length of the register array"
+    )]
     pub fn set_register(&mut self, register: u8, value: u8) {
         self.registers[usize::from(register)] = value;
     }
@@ -116,9 +124,9 @@ impl Mpu6050Model {
         self.now_ns
     }
 
-    /// Advances the model time.
+    /// Advances the model time. Stops at `u64::MAX` (about 584 years).
     pub fn advance_ns(&mut self, ns: u64) {
-        self.now_ns += ns;
+        self.now_ns = self.now_ns.saturating_add(ns);
     }
 
     /// Returns `true` while `PWR_MGMT_1.SLEEP` is set.
@@ -136,19 +144,15 @@ impl Mpu6050Model {
             return;
         }
 
-        let words = [
-            accel[0],
-            accel[1],
-            accel[2],
-            temperature,
-            gyro[0],
-            gyro[1],
-            gyro[2],
-        ];
-        for (register, word) in (AccelXoutH::ADDRESS..).step_by(2).zip(words) {
-            let [high, low] = word.to_be_bytes();
-            self.set_register(register, high);
-            self.set_register(register + 1, low);
+        let [ax, ay, az] = accel;
+        let [gx, gy, gz] = gyro;
+        let bytes = [ax, ay, az, temperature, gx, gy, gz]
+            .into_iter()
+            .flat_map(i16::to_be_bytes);
+
+        // 14 bytes from 0x3B end at 0x48, far below the end of the u8 range.
+        for (register, byte) in (AccelXoutH::ADDRESS..).zip(bytes) {
+            self.set_register(register, byte);
         }
 
         let status = IntStatus::from(self.register(IntStatus::ADDRESS)).with_data_rdy_int(true);

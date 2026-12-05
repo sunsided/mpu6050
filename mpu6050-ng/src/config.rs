@@ -1,5 +1,6 @@
 //! Device configuration for [`Mpu6050::init`](crate::Mpu6050::init).
 
+use core::num::NonZeroU32;
 use mpu6050_registers::{
     AccelFullScale, ClockSource, DlpfConfig, GyroFullScale, IntEnable, IntPinCfg,
 };
@@ -45,6 +46,9 @@ impl Config {
     /// Sample rate, in Hz.
     #[must_use]
     pub fn sample_rate_hz(&self) -> u32 {
-        self.filter.gyro_rate_hz() / (1 + u32::from(self.sample_rate_divider))
+        // 1 + divider is at most 256 and never zero, so the division cannot fail.
+        let divisor = NonZeroU32::MIN.saturating_add(u32::from(self.sample_rate_divider));
+
+        self.filter.gyro_rate_hz() / divisor
     }
 }

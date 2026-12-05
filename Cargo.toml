@@ -3,6 +3,7 @@ resolver = "3"
 members = ["mpu6050-registers", "mpu6050-ng", "mpu6050-sim"]
 
 [workspace.package]
+# Only the unpublished mpu6050-sim uses it; the published crates have their own versions.
 version = "0.1.0"
 authors = ["Markus Mayer <widemeadows@gmail.com>"]
 license = "EUPL-1.2 OR MIT OR Apache-2.0"
@@ -19,6 +20,7 @@ embedded-hal-async = "1.0.0"
 embedded-hal-bus = "0.3.0"
 fake-bus = "0.1.0"
 hardware-registers = "0.4.1"
+proptest = "1.11.0"
 mpu6050-registers = { version = "0.1.0", path = "mpu6050-registers" }
 # Path only: a dev-dependency without a version is dropped on publish, so the unpublished
 # model never has to be on crates.io.
@@ -26,10 +28,46 @@ mpu6050-sim = { path = "mpu6050-sim" }
 
 [workspace.lints.rust]
 missing_docs = "warn"
+# Safe by default; no crate in this workspace needs unsafe.
 unsafe_code = "forbid"
+# Kani proof harnesses live behind `cfg(kani)`, see `task kani`.
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(kani)"] }
+# Safety-critical profile (CONTRIBUTING.md); already warn in edition 2024.
+unsafe_op_in_unsafe_fn = "deny"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
-missing_docs_in_private_items = "warn"
 # Modules with submodules use `name.rs` plus `name/`, never `name/mod.rs`.
 mod_module_files = "deny"
+missing_docs_in_private_items = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"
+cognitive_complexity = "warn"
+# Safety-critical profile: every potentially dangerous behavior is ruled out, chosen
+# explicitly, or justified with a scoped #[expect] whose reason states the invariant.
+unwrap_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+indexing_slicing = "deny"
+arithmetic_side_effects = "deny"
+as_conversions = "deny"
+let_underscore_must_use = "deny"
+unwrap_in_result = "deny"
+panic_in_result_fn = "deny"
+missing_assert_message = "deny"
+lossy_float_literal = "deny"
+expect_used = "deny"
+exit = "deny"
+mem_forget = "deny"
+infinite_loop = "deny"
+default_numeric_fallback = "deny"
+large_stack_arrays = "deny"
+std_instead_of_core = "deny"
+alloc_instead_of_core = "deny"
+
+[workspace.lints.rustdoc]
+broken_intra_doc_links = "deny"
+private_intra_doc_links = "allow"

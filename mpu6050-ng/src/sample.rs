@@ -22,12 +22,12 @@ pub struct RawSample {
 impl RawSample {
     /// Decodes the 14 data register bytes, which hold big-endian values.
     pub(crate) fn from_be_bytes(bytes: &[u8; RAW_SAMPLE_LEN]) -> Self {
-        let word = |index: usize| i16::from_be_bytes([bytes[2 * index], bytes[2 * index + 1]]);
+        let [ax, ay, az, temperature, gx, gy, gz] = words(bytes);
 
         Self {
-            accel: [word(0), word(1), word(2)],
-            temperature: word(3),
-            gyro: [word(4), word(5), word(6)],
+            accel: [ax, ay, az],
+            temperature,
+            gyro: [gx, gy, gz],
         }
     }
 
@@ -44,6 +44,19 @@ impl RawSample {
             gyro_dps: self.gyro.map(|value| f32::from(value) / gyro_lsb),
         }
     }
+}
+
+/// Splits the data registers into their seven big-endian words, in register order.
+fn words(bytes: &[u8; RAW_SAMPLE_LEN]) -> [i16; RAW_SAMPLE_LEN / 2] {
+    let mut words = [0_i16; RAW_SAMPLE_LEN / 2];
+    for (word, pair) in words.iter_mut().zip(bytes.chunks_exact(2)) {
+        // Always matches: `chunks_exact(2)` yields pairs only.
+        if let [high, low] = *pair {
+            *word = i16::from_be_bytes([high, low]);
+        }
+    }
+
+    words
 }
 
 /// One sample in physical units. Axes are in X, Y, Z order.

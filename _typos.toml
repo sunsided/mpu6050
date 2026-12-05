@@ -1,0 +1,15 @@
+# https://github.com/crate-ci/typos/blob/master/docs/reference.md
+[files]
+extend-exclude = [
+  "*.lock",
+  "LICENSES/**",
+  "LICENSE-*",
+]
+
+[default.extend-words]
+# Project-specific words typos flags wrongly, e.g. `ser = "ser"`. Keep each entry justified.
+# Register names from the MPU-6050 register map: ACCEL_YOUT_H, GYRO_YOUT_L, MOT_THR.
+yout = "yout"
+thr = "thr"
+
+[default.extend-identifiers]
