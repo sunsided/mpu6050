@@ -120,3 +120,20 @@ fn reserved_codes_round_trip() {
     assert_eq!(DlpfConfig::Hz260.gyro_rate_hz(), 8_000);
     assert_eq!(DlpfConfig::Hz44.gyro_rate_hz(), 1_000);
 }
+
+/// Checks the DMP registers and bits, which the register map leaves out, against the
+/// InvenSense Motion Driver.
+#[test]
+fn dmp_registers() {
+    assert_eq!(BankSel::ADDRESS, 0x6D);
+    assert_eq!(MemStartAddr::ADDRESS, 0x6E);
+    assert_eq!(MemRW::ADDRESS, 0x6F);
+    assert_eq!(PrgmStartH::ADDRESS, 0x70);
+    assert_eq!(PrgmStartL::ADDRESS, 0x71);
+    let bank = BankSel::new().with_mem_sel(11).with_prftch_en(true);
+    assert_eq!(u8::from(bank), 0x4B);
+    assert_eq!(u8::from(UserCtrl::new().with_dmp_en(true)), 0x80);
+    assert_eq!(u8::from(UserCtrl::new().with_dmp_reset(true)), 0x08);
+    assert_eq!(u8::from(IntEnable::new().with_dmp_int_en(true)), 0x02);
+    assert_eq!(u8::from(IntStatus::new().with_dmp_int(true)), 0x02);
+}

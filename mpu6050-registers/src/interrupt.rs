@@ -36,7 +36,10 @@ writable_register!(IntPinCfg, 0x37);
 pub struct IntEnable {
     /// `DATA_RDY_EN`: a new sample is in the data registers.
     pub data_rdy_en: bool,
-    #[bits(2)]
+    /// `DMP_INT_EN`: the DMP raises an interrupt. Not in the register map; see
+    /// [`BankSel`](crate::BankSel).
+    pub dmp_int_en: bool,
+    #[bits(1)]
     __: u8,
     /// `I2C_MST_INT_EN`: an interrupt source of the auxiliary I²C master.
     pub i2c_mst_int_en: bool,
@@ -59,7 +62,10 @@ writable_register!(IntEnable, 0x38);
 pub struct IntStatus {
     /// `DATA_RDY_INT`: a new sample is in the data registers.
     pub data_rdy_int: bool,
-    #[bits(2)]
+    /// `DMP_INT`: the DMP raised an interrupt. Not in the register map; see
+    /// [`BankSel`](crate::BankSel).
+    pub dmp_int: bool,
+    #[bits(1)]
     __: u8,
     /// `I2C_MST_INT`: an interrupt source of the auxiliary I²C master. See [`I2cMstStatus`](crate::I2cMstStatus).
     pub i2c_mst_int: bool,
