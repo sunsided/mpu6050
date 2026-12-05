@@ -1,0 +1,84 @@
+# InvenSense MPU-6050 Driver
+
+[![Crates.io][crates-image]][crates-link]
+[![Docs][docs-image]][docs-link]
+[![Build Status][build-image]][build-link]
+[![Safety Dance][safety-image]][safety-link]
+![MSRV][msrv-image]
+[![EUPL 1.2 licensed][license-eupl-image]][license-eupl-link]
+[![Apache 2.0 licensed][license-apache-image]][license-apache-link]
+[![MIT licensed][license-mit-image]][license-mit-link]
+
+> A platform-agnostic `no_std` driver for the InvenSense MPU-6050 accelerometer and
+> gyroscope, blocking and async.
+
+> **Status:** tested against a behavioral model of the chip only, not yet on hardware.
+
+```rust,ignore
+use mpu6050_ng::{Config, Mpu6050, registers::DEFAULT_DEVICE_ADDRESS};
+
+let mut imu = Mpu6050::new(i2c, DEFAULT_DEVICE_ADDRESS);
+imu.init(&Config::default(), &mut delay)?;   // 100 Hz, 44 Hz low-pass, ±2 g, ±250 °/s
+
+if imu.data_ready()? {
+    let sample = imu.read_sample()?;          // accel_g, gyro_dps, temperature_celsius
+}
+```
+
+The `async` feature adds the same API on `embedded-hal-async` in `mpu6050_ng::asynch`.
+`read`, `write` and `modify` give typed access to every register.
+
+## Platforms
+
+The driver needs only the `embedded-hal` 1.0 `I2c` and `DelayNs` traits. It does not allocate
+and does not use atomics.
+
+| Platform | Driver | Bus and delay |
+|----------|--------|---------------|
+| Bare-metal HALs: `esp-hal`, `stm32f4xx-hal`, `rp2040-hal`, `rp235x-hal`, `nrf-hal`, `atsamd-hal` | `Mpu6050` | The HAL's blocking I²C peripheral and delay |
+| Embassy: `embassy-stm32`, `embassy-rp`, `embassy-nrf`, `esp-hal` in async mode | `asynch::Mpu6050` | The async I²C driver and `embassy_time::Delay` |
+| RTIC | Either | The HAL's types |
+| Linux, such as a Raspberry Pi: `linux-embedded-hal` | `Mpu6050` | `I2cdev` and `Delay` |
+
+CI builds the driver for Cortex-M0+ (`thumbv6m-none-eabi`), Cortex-M4F
+(`thumbv7em-none-eabihf`) and RISC-V (`riscv32imc-unknown-none-elf`). `task build:xtensa`
+builds it for the Xtensa ESP32. To share the bus with other devices, use `embedded-hal-bus`,
+or `embassy-embedded-hal::shared_bus` for the async driver.
+
+## Wiring
+
+Connect `SDA`, `SCL`, `VCC` and `GND`. The address is `0x68` with `AD0` low and `0x69` with
+`AD0` high. `INT` is optional: by default it pulses high for each new sample.
+
+## Sources
+
+| Fact | Source |
+|------|--------|
+| Registers, fields and reset values | InvenSense MPU-6000/MPU-6050 Register Map and Descriptions, revision 4.0 |
+
+## License
+
+Copyright © 2026 Markus Mayer
+
+Triple licensed under your choice of either of:
+
+- European Union Public Licence, Version 1.2, ([LICENSE-EUPL](LICENSE-EUPL)
+  or https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12)
+- Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+
+[crates-image]: https://img.shields.io/crates/v/mpu6050-ng
+[crates-link]: https://crates.io/crates/mpu6050-ng
+[docs-image]: https://docs.rs/mpu6050-ng/badge.svg
+[docs-link]: https://docs.rs/mpu6050-ng/
+[build-image]: https://github.com/sunsided/mpu6050/workflows/Rust/badge.svg
+[build-link]: https://github.com/sunsided/mpu6050/actions
+[safety-image]: https://img.shields.io/badge/unsafe-forbidden-success.svg
+[safety-link]: https://github.com/rust-secure-code/safety-dance/
+[msrv-image]: https://img.shields.io/badge/rustc-1.85+-blue.svg
+[license-eupl-image]: https://img.shields.io/badge/license-EUPL_1.2-blue.svg
+[license-eupl-link]: https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12
+[license-apache-image]: https://img.shields.io/badge/license-Apache_2.0-blue.svg
+[license-apache-link]: https://www.apache.org/licenses/LICENSE-2.0
+[license-mit-image]: https://img.shields.io/badge/license-MIT-blue.svg
+[license-mit-link]: https://opensource.org/licenses/MIT
