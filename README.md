@@ -6,7 +6,10 @@
 
 > Platform-agnostic Rust support for the InvenSense MPU-6050 accelerometer and gyroscope.
 
-> **Status:** tested against a behavioral model of the chip only, not yet on hardware.
+> **Status:** runs on hardware: an MPU-6050 module on an ESP32-C3, on I²C at 100 kHz, with
+> `init` and `read_sample` paced by the data-ready interrupt. SPI, the FIFO, the self-test,
+> calibration, the motion interrupt, cycle mode and DMP access are tested against a behavioral
+> model of the chip only.
 
 | Crate | Version | Description |
 |-------|---------|-------------|
