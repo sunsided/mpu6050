@@ -26,11 +26,12 @@ macro_rules! define_driver {
         use $crate::interface::{I2cInterface, SPI_READ, SpiInterface, sealed::Sealed};
         use $crate::sample::{RAW_SAMPLE_LEN, RawSample, Sample};
         use $crate::self_test::{self, SelfTestReport, Sums, TrimCodes};
-        use $crate::{Error, RESET_MS, WAKE_UP_MS};
+        use $crate::{Error, GYRO_START_UP_MS, RESET_MS, WAKE_UP_MS};
         use embedded_hal::spi::Operation;
         use mpu6050_registers::{
             AccelConfig, AccelFullScale, AccelXoutH, DlpfConfig, FifoCountH, FifoEn, FifoRW,
-            GyroConfig, GyroFullScale, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register,
+            GyroConfig, GyroFullScale, IntEnable, IntStatus, MPU6050_WHO_AM_I, MotThr, PwrMgmt1,
+            PwrMgmt2, Register, WakeFrequency,
             SelfTestX, SignalPathReset, SmplrtDiv, UNFILTERED_GYRO_RATE_HZ, UserCtrl, WhoAmI,
             WritableRegister, XaOffsH, XgOffsUsrH,
         };
@@ -311,6 +312,88 @@ macro_rules! define_driver {
             /// Returns [`Error::Bus`] if the transfer fails.
             pub $($async)? fn data_ready(&mut self) -> Result<bool, Error<B::Error>> {
                 Ok(self.read::<IntStatus>() $($await)* ?.data_rdy_int())
+            }
+
+            /// Reads and clears the interrupt status: data ready, FIFO overflow, motion and the
+            /// auxiliary I²C master.
+            ///
+            /// A read clears all flags, so read them together here rather than through
+            /// [`data_ready`](Self::data_ready) if more than one interrupt source is on.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if the transfer fails.
+            pub $($async)? fn interrupt_status(&mut self) -> Result<IntStatus, Error<B::Error>> {
+                self.read::<IntStatus>() $($await)*
+            }
+
+            /// Turns on the motion interrupt: motion is detected when an accelerometer axis
+            /// exceeds `threshold_mg`. Other interrupt sources stay as they are.
+            ///
+            /// The threshold has 2 mg steps: it rounds down, and saturates at 510 mg. The
+            /// flag shows in [`interrupt_status`](Self::interrupt_status), and with
+            /// [`IntPinCfg`](mpu6050_registers::IntPinCfg) on the `INT` pin. With
+            /// [`enter_cycle_mode`](Self::enter_cycle_mode), this is a wake-on-motion setup.
+            ///
+            /// The register map (revision 4.0) documents `MOT_THR` and `MOT_EN` only. The
+            /// product specification describes the detection; the driver does not write the
+            /// older, undocumented duration and filter registers.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn enable_motion_interrupt(&mut self, threshold_mg: u16) -> Result<(), Error<B::Error>> {
+                let steps = u8::try_from(threshold_mg / 2).unwrap_or(u8::MAX);
+                self.write(MotThr(steps)) $($await)* ?;
+
+                self.modify(|enable: IntEnable| enable.with_mot_en(true)) $($await)*
+            }
+
+            /// Turns off the motion interrupt. Other interrupt sources stay as they are.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn disable_motion_interrupt(&mut self) -> Result<(), Error<B::Error>> {
+                self.modify(|enable: IntEnable| enable.with_mot_en(false)) $($await)*
+            }
+
+            /// Enters the low-power accelerometer mode: the device sleeps, wakes at `rate`
+            /// for one accelerometer sample, and sleeps again. The gyroscopes and the
+            /// temperature sensor are off.
+            ///
+            /// Follows the sequence of the register map for `PWR_MGMT_2`: `CYCLE` on, `SLEEP`
+            /// off, `TEMP_DIS` on, then the gyroscopes in standby. Samples keep the
+            /// accelerometer range; the gyroscope values are not valid.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn enter_cycle_mode(&mut self, rate: WakeFrequency) -> Result<(), Error<B::Error>> {
+                self.modify(|power: PwrMgmt1| power.with_cycle(true).with_sleep(false).with_temp_dis(true))
+                    $($await)* ?;
+                let standby = PwrMgmt2::new()
+                    .with_lp_wake_ctrl(rate)
+                    .with_stby_xg(true)
+                    .with_stby_yg(true)
+                    .with_stby_zg(true);
+
+                self.write(standby) $($await)*
+            }
+
+            /// Leaves the low-power accelerometer mode: turns the gyroscopes and the
+            /// temperature sensor on again and waits 30 ms, the gyroscope start-up time of
+            /// the product specification.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn exit_cycle_mode<D: $delay>(&mut self, delay: &mut D) -> Result<(), Error<B::Error>> {
+                self.write(PwrMgmt2::new()) $($await)* ?;
+                self.modify(|power: PwrMgmt1| power.with_cycle(false).with_temp_dis(false)) $($await)* ?;
+                delay.delay_ms(GYRO_START_UP_MS) $($await)*;
+
+                Ok(())
             }
 
             /// Reads the accelerometer, temperature and gyroscope registers in one burst.

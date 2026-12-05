@@ -7,7 +7,7 @@
 use core::cell::RefCell;
 use core::num::NonZeroU16;
 use embedded_hal::i2c::{ErrorKind, NoAcknowledgeSource};
-use mpu6050_ng::registers::{AccelFullScale, IntPinCfg};
+use mpu6050_ng::registers::{AccelFullScale, IntPinCfg, WakeFrequency};
 use mpu6050_ng::{Config, Error, FifoConfig, Gravity, RawSample, SELF_TEST_TOLERANCE_PERCENT};
 use mpu6050_sim::{FakeDelay, FakeI2c, FakeSpi, Mpu6050Model};
 
@@ -405,6 +405,60 @@ driver_tests! {
         assert_eq!(aw!(imu.read_offsets()), Ok(factory), "reset restores the factory offsets");
         aw!(imu.write_offsets(&offsets)).unwrap();
         assert_eq!(aw!(imu.read_offsets()), Ok(offsets));
+    }
+
+    /// Checks that the interrupt status returns all flags and clears them.
+    interrupt_status_returns_all_flags {
+        let model = awake_model();
+        model.borrow_mut().set_register(0x3A, 0x51);
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+
+        let status = aw!(imu.interrupt_status()).unwrap();
+
+        assert!(status.data_rdy_int() && status.fifo_oflow_int() && status.mot_int());
+        assert_eq!(u8::from(aw!(imu.interrupt_status()).unwrap()), 0);
+    }
+
+    /// Checks the motion threshold in 2 mg steps with saturation, and that the motion
+    /// interrupt leaves the other interrupt sources on.
+    motion_interrupt_keeps_other_sources {
+        let model = RefCell::new(Mpu6050Model::new());
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        let mut delay = FakeDelay::new(&model);
+        aw!(imu.init(&Config::default(), &mut delay)).unwrap();
+
+        aw!(imu.enable_motion_interrupt(101)).unwrap();
+        assert_eq!(model.borrow().register(0x1F), 50);
+        assert_eq!(model.borrow().register(0x38), 0x41, "data ready stays on");
+
+        aw!(imu.enable_motion_interrupt(1_000)).unwrap();
+        assert_eq!(model.borrow().register(0x1F), 255);
+
+        aw!(imu.disable_motion_interrupt()).unwrap();
+        assert_eq!(model.borrow().register(0x38), 0x01);
+    }
+
+    /// Checks the cycle mode sequence of the register map, and the gyroscope start-up time
+    /// on exit.
+    cycle_mode_follows_the_register_map {
+        let model = RefCell::new(Mpu6050Model::new());
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        let mut delay = FakeDelay::new(&model);
+        aw!(imu.init(&Config::default(), &mut delay)).unwrap();
+        let before = model.borrow().writes().len();
+
+        aw!(imu.enter_cycle_mode(WakeFrequency::Hz20)).unwrap();
+        assert_eq!(model.borrow().register(0x6B), 0x29, "CYCLE, TEMP_DIS, PLL X");
+        assert_eq!(model.borrow().register(0x6C), 0x87, "20 Hz, gyroscopes in standby");
+        let order: Vec<u8> = model.borrow().writes()[before..].iter().map(|w| w.register).collect();
+        assert_eq!(order, [0x6B, 0x6C]);
+
+        aw!(imu.exit_cycle_mode(&mut delay)).unwrap();
+        let returned_at = model.borrow().now_ns();
+        let last_write_at = model.borrow().writes().last().unwrap().at_ns;
+        assert_eq!(model.borrow().register(0x6B), 0x01);
+        assert_eq!(model.borrow().register(0x6C), 0x00);
+        assert!(returned_at.abs_diff(last_write_at) >= 30_000_000, "waits for the gyroscopes");
     }
 
     /// Checks register access by type.

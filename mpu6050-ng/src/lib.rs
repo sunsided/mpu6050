@@ -105,6 +105,14 @@
 //! [`SELF_TEST_TOLERANCE_PERCENT`] applies the limit of the product specification. Run it at
 //! start-up, with the device at rest, to detect a damaged sensor.
 //!
+//! ## Interrupts and low power
+//!
+//! [`Mpu6050::interrupt_status`] reads all interrupt flags at once; a read clears them.
+//! [`Mpu6050::enable_motion_interrupt`] reports motion above a threshold, and
+//! [`Mpu6050::enter_cycle_mode`] turns the gyroscopes off and samples the accelerometer at
+//! 1.25 to 40 Hz, at 10 to 140 µA (product specification). Together, they wake the host on
+//! motion.
+//!
 //! ## Platforms
 //!
 //! The driver needs only an I²C or SPI bus and a delay provider, through the `embedded-hal`
@@ -197,3 +205,6 @@ const RESET_MS: u32 = 100;
 
 /// Time for the clock to settle after wake-up, in milliseconds.
 const WAKE_UP_MS: u32 = 10;
+
+/// Start-up time of the gyroscopes, in milliseconds (product specification).
+const GYRO_START_UP_MS: u32 = 30;
