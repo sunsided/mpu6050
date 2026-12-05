@@ -70,6 +70,7 @@ fn check_init(model: &RefCell<Mpu6050Model>) {
 
     imu.data_ready().unwrap();
     imu.read_sample().unwrap();
+    imu.self_test(&mut FakeDelay::new(model)).unwrap();
 }
 
 /// Feeds `bytes` as samples through the FIFO and checks that they come back in order.

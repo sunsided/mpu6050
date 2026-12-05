@@ -6,6 +6,7 @@
 //! answers, so no unwinding bound is needed.
 
 use crate::sample::{RAW_SAMPLE_LEN, RawSample};
+use crate::self_test::{ACCEL_TRIM_LSB, GYRO_TRIM_LSB, TrimCodes, trim};
 use crate::{Config, Error, FifoConfig, Interface, Mpu6050};
 use embedded_hal::delay::DelayNs;
 use embedded_hal::i2c::{ErrorKind, ErrorType, I2c, Operation};
@@ -162,5 +163,26 @@ fn fifo_read_never_panics() {
         if let Ok(read) = imu.fifo_read(&mut samples) {
             assert!(read <= samples.len());
         }
+    }
+}
+
+/// The trim codes decode to 0 to 31 from any register values, and every code but 0 has a
+/// factory trim in both tables. The float math of the report is a property test: CBMC is
+/// slow on symbolic float division.
+#[kani::proof]
+#[kani::unwind(4)]
+fn self_test_codes_have_a_trim() {
+    let codes = TrimCodes::from_registers(kani::any());
+    let [gx, gy, gz] = codes.gyro;
+    let [ax, ay, az] = codes.accel;
+
+    for code in [gx, gy, gz] {
+        assert!(code <= 31);
+        assert_eq!(trim(&GYRO_TRIM_LSB, code).is_some(), code != 0);
+    }
+
+    for code in [ax, ay, az] {
+        assert!(code <= 31);
+        assert_eq!(trim(&ACCEL_TRIM_LSB, code).is_some(), code != 0);
     }
 }

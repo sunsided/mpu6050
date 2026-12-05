@@ -74,6 +74,13 @@
 //! # Ok::<(), mpu6050_ng::Error<embedded_hal::i2c::ErrorKind>>(())
 //! ```
 //!
+//! ## Self-test
+//!
+//! [`Mpu6050::self_test`] moves the proof masses of all axes electrically and compares the
+//! responses with the factory trim of the device. [`SelfTestReport::passed`] with
+//! [`SELF_TEST_TOLERANCE_PERCENT`] applies the limit of the product specification. Run it at
+//! start-up, with the device at rest, to detect a damaged sensor.
+//!
 //! ## Platforms
 //!
 //! The driver needs only an I²C or SPI bus and a delay provider, through the `embedded-hal`
@@ -141,6 +148,7 @@ mod error;
 mod fifo;
 mod interface;
 mod sample;
+mod self_test;
 #[cfg(kani)]
 mod verification;
 
@@ -156,6 +164,7 @@ pub use fifo::{FIFO_SIZE, FifoConfig};
 pub use interface::{I2cInterface, SpiInterface};
 pub use mpu6050_registers as registers;
 pub use sample::{RawSample, Sample};
+pub use self_test::{SELF_TEST_TOLERANCE_PERCENT, SelfTestReport};
 
 /// Time for a device reset to complete, in milliseconds.
 const RESET_MS: u32 = 100;

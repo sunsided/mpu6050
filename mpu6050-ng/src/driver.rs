@@ -23,12 +23,13 @@ macro_rules! define_driver {
         use $crate::fifo::{FIFO_SIZE, FifoConfig, MAX_PACKET_LEN};
         use $crate::interface::{I2cInterface, SPI_READ, SpiInterface, sealed::Sealed};
         use $crate::sample::{RAW_SAMPLE_LEN, RawSample, Sample};
+        use $crate::self_test::{self, SelfTestReport, Sums, TrimCodes};
         use $crate::{Error, RESET_MS, WAKE_UP_MS};
         use embedded_hal::spi::Operation;
         use mpu6050_registers::{
-            AccelConfig, AccelFullScale, AccelXoutH, FifoCountH, FifoEn, FifoRW, GyroConfig,
-            GyroFullScale, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, SignalPathReset,
-            SmplrtDiv, UserCtrl, WhoAmI, WritableRegister,
+            AccelConfig, AccelFullScale, AccelXoutH, DlpfConfig, FifoCountH, FifoEn, FifoRW,
+            GyroConfig, GyroFullScale, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register,
+            SelfTestX, SignalPathReset, SmplrtDiv, UserCtrl, WhoAmI, WritableRegister,
         };
 
         /// Register access over a bus: [`I2cInterface`] or [`SpiInterface`].
@@ -325,6 +326,72 @@ macro_rules! define_driver {
                 let raw = self.read_raw() $($await)* ?;
 
                 Ok(self.scale(&raw))
+            }
+
+            /// Runs the self-test of all axes and compares the responses with the factory
+            /// trim. Call it after [`init`](Self::init), with the device at rest.
+            ///
+            /// Sets ±250 °/s, ±8 g and a 1 kHz sample rate, averages 10 samples with
+            /// self-test off and 10 with self-test on, and restores the filter, rate and range
+            /// registers. Takes about 140 ms. [`SelfTestReport::passed`] gives the verdict.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails. The device can then still be in
+            /// self-test: call [`init`](Self::init).
+            pub $($async)? fn self_test<D: $delay>(&mut self, delay: &mut D) -> Result<SelfTestReport, Error<B::Error>> {
+                let filter = self.read::<mpu6050_registers::Config>() $($await)* ?;
+                let divider = self.read::<SmplrtDiv>() $($await)* ?;
+                let gyro = self.read::<GyroConfig>() $($await)* ?;
+                let accel = self.read::<AccelConfig>() $($await)* ?;
+
+                self.write(mpu6050_registers::Config::new().with_dlpf_cfg(DlpfConfig::Hz44)) $($await)* ?;
+                self.write(SmplrtDiv(0)) $($await)* ?;
+                let off = self.self_test_measure(false, delay) $($await)* ?;
+                let on = self.self_test_measure(true, delay) $($await)* ?;
+
+                let mut codes = [0; 4];
+                self.bus.read_registers(SelfTestX::ADDRESS, &mut codes) $($await)* ?;
+
+                self.write(filter) $($await)* ?;
+                self.write(divider) $($await)* ?;
+                self.write(gyro) $($await)* ?;
+                self.write(accel) $($await)* ?;
+
+                let (gyro_response, accel_response) = on.response_over(off);
+
+                Ok(TrimCodes::from_registers(codes).report(gyro_response, accel_response))
+            }
+
+            /// Sets the self-test ranges with self-test on or off, waits for the outputs to
+            /// settle, and sums [`self_test::SAMPLES`] samples.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails.
+            $($async)? fn self_test_measure<D: $delay>(&mut self, enabled: bool, delay: &mut D) -> Result<Sums, Error<B::Error>> {
+                let gyro = GyroConfig::new()
+                    .with_fs_sel(GyroFullScale::Dps250)
+                    .with_xg_st(enabled)
+                    .with_yg_st(enabled)
+                    .with_zg_st(enabled);
+                let accel = AccelConfig::new()
+                    .with_afs_sel(AccelFullScale::G8)
+                    .with_xa_st(enabled)
+                    .with_ya_st(enabled)
+                    .with_za_st(enabled);
+                self.write(gyro) $($await)* ?;
+                self.write(accel) $($await)* ?;
+                delay.delay_ms(self_test::SETTLE_MS) $($await)*;
+
+                let mut sums = Sums::default();
+                for _ in 0..self_test::SAMPLES {
+                    let raw = self.read_raw() $($await)* ?;
+                    sums.add(&raw);
+                    delay.delay_ms(self_test::SAMPLE_INTERVAL_MS) $($await)*;
+                }
+
+                Ok(sums)
             }
 
             /// Empties the FIFO and starts to collect the sources of `config`, one packet per

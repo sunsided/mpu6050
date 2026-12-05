@@ -11,10 +11,14 @@
 //!   transaction with the address and the read bit (bit 7), and later bytes of the
 //!   transaction write or read the following registers;
 //! - `USER_CTRL.I2C_IF_DIS`: the device then NACKs every I²C start condition;
-//! - the reset values of `PWR_MGMT_1` and `WHO_AM_I`, and the reset through `DEVICE_RESET`;
+//! - the reset values of `PWR_MGMT_1` and `WHO_AM_I`, and the reset through `DEVICE_RESET`,
+//!   which keeps the factory self-test codes;
 //! - `INT_STATUS`, which a read clears;
 //! - new samples ([`Mpu6050Model::set_sample`]), which set `DATA_RDY_INT` while the device
 //!   is awake;
+//! - self-test: while the self-test bit of an axis is set, reads of its data registers add
+//!   the response of [`Mpu6050Model::set_self_test_response`] (0 by default, a failing
+//!   device);
 //! - the FIFO: with `USER_CTRL.FIFO_EN`, each sample appends the sources of `FIFO_EN` in
 //!   register order. A full FIFO drops its oldest bytes and sets `FIFO_OFLOW_INT`. A read of
 //!   `FIFO_COUNT_H` latches the count for `FIFO_COUNT_L`, `FIFO_R_W` does not move the
@@ -35,7 +39,7 @@
 //! ## Not modelled
 //!
 //! Sampling, filters and the sample rate, the auxiliary I²C master and its FIFO data,
-//! self-test, motion detection, the offset registers, the `INT` pin, and read-only
+//! the self-test response in the FIFO, motion detection, the offset registers, the `INT` pin, and read-only
 //! registers: every register accepts writes.
 
 mod bus;
@@ -47,8 +51,8 @@ pub use bus::{FakeDelay, FakeI2c, FakeSpi};
 use faults::Faults;
 use fifo::Fifo;
 use mpu6050_registers::{
-    AccelXoutH, DEFAULT_DEVICE_ADDRESS, FifoCountH, FifoCountL, FifoEn, FifoRW, IntStatus,
-    MPU6050_WHO_AM_I, PwrMgmt1, Register, UserCtrl, WhoAmI,
+    AccelConfig, AccelXoutH, DEFAULT_DEVICE_ADDRESS, FifoCountH, FifoCountL, FifoEn, FifoRW,
+    GyroConfig, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, UserCtrl, WhoAmI,
 };
 
 /// A register write that the model received.
@@ -77,6 +81,9 @@ enum SpiPhase {
 /// Bit 7 of the first SPI byte: set for a read, clear for a write.
 const SPI_READ: u8 = 0x80;
 
+/// `SELF_TEST_X` to `SELF_TEST_A`: the factory trim codes, which a reset keeps.
+const FACTORY_REGISTERS: [u8; 4] = [0x0D, 0x0E, 0x0F, 0x10];
+
 /// A behavioral model of the MPU-6050 and MPU-6000.
 #[derive(Debug, Clone)]
 pub struct Mpu6050Model {
@@ -98,6 +105,8 @@ pub struct Mpu6050Model {
     faults: Faults,
     /// The FIFO buffer.
     fifo: Fifo,
+    /// The self-test response in LSB, accelerometer X, Y, Z, then gyroscope X, Y, Z.
+    self_test_response: ([i16; 3], [i16; 3]),
 }
 
 impl Default for Mpu6050Model {
@@ -120,6 +129,7 @@ impl Mpu6050Model {
             writes: Vec::new(),
             faults: Faults::default(),
             fifo: Fifo::default(),
+            self_test_response: ([0; 3], [0; 3]),
         };
         model.reset_registers();
 
@@ -190,6 +200,13 @@ impl Mpu6050Model {
     /// Disarms all faults.
     pub fn clear_faults(&mut self) {
         self.faults = Faults::default();
+    }
+
+    /// Sets the self-test response, in LSB: the change of each output while its self-test
+    /// bit is set. The device of the model has no response until this call, so its
+    /// self-test fails.
+    pub fn set_self_test_response(&mut self, accel: [i16; 3], gyro: [i16; 3]) {
+        self.self_test_response = (accel, gyro);
     }
 
     /// Returns the number of bytes in the FIFO, without the side effects of a bus read.
@@ -335,7 +352,7 @@ impl Mpu6050Model {
             FifoCountH::ADDRESS => self.fifo.read_count_high(),
             FifoCountL::ADDRESS => self.fifo.read_count_low(),
             FifoRW::ADDRESS => self.fifo.pop(),
-            _ => self.register(register),
+            _ => self.data_register(register),
         };
         self.advance_pointer();
 
@@ -344,6 +361,46 @@ impl Mpu6050Model {
         }
 
         self.faults.pass_read(value)
+    }
+
+    /// Returns a register as the device sends it: a data register of an axis in self-test
+    /// includes the self-test response.
+    fn data_register(&self, register: u8) -> u8 {
+        let Some(response) = self.self_test_offset(register) else {
+            return self.register(register);
+        };
+
+        // The data words start at the odd address 0x3B: the high byte is at the odd address.
+        let high = if register & 1 == 1 {
+            register
+        } else {
+            register.wrapping_sub(1)
+        };
+        let word = i16::from_be_bytes([self.register(high), self.register(high.wrapping_add(1))]);
+        let [high_byte, low_byte] = word.saturating_add(response).to_be_bytes();
+
+        if register == high {
+            high_byte
+        } else {
+            low_byte
+        }
+    }
+
+    /// Returns the self-test response for a data register whose axis is in self-test.
+    fn self_test_offset(&self, register: u8) -> Option<i16> {
+        let gyro = GyroConfig::from(self.register(GyroConfig::ADDRESS));
+        let accel = AccelConfig::from(self.register(AccelConfig::ADDRESS));
+        let ([ax, ay, az], [gx, gy, gz]) = self.self_test_response;
+
+        match register {
+            0x3B | 0x3C => accel.xa_st().then_some(ax),
+            0x3D | 0x3E => accel.ya_st().then_some(ay),
+            0x3F | 0x40 => accel.za_st().then_some(az),
+            0x43 | 0x44 => gyro.xg_st().then_some(gx),
+            0x45 | 0x46 => gyro.yg_st().then_some(gy),
+            0x47 | 0x48 => gyro.zg_st().then_some(gz),
+            _ => None,
+        }
     }
 
     /// Writes a register over the bus: logs it, and resets the device on `DEVICE_RESET`.
@@ -379,7 +436,13 @@ impl Mpu6050Model {
 
     /// Sets all registers to their reset values.
     fn reset_registers(&mut self) {
+        // The factory self-test codes are programmed at the factory and survive the reset.
+        let self_test_codes = FACTORY_REGISTERS.map(|register| self.register(register));
         self.registers = [0; 256];
+        for (register, value) in FACTORY_REGISTERS.into_iter().zip(self_test_codes) {
+            self.set_register(register, value);
+        }
+
         self.fifo.clear();
         self.set_register(PwrMgmt1::ADDRESS, PwrMgmt1::new().into());
         self.set_register(WhoAmI::ADDRESS, MPU6050_WHO_AM_I);

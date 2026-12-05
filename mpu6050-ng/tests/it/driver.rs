@@ -7,7 +7,7 @@
 use core::cell::RefCell;
 use embedded_hal::i2c::{ErrorKind, NoAcknowledgeSource};
 use mpu6050_ng::registers::{AccelFullScale, IntPinCfg};
-use mpu6050_ng::{Config, Error, FifoConfig, RawSample};
+use mpu6050_ng::{Config, Error, FifoConfig, RawSample, SELF_TEST_TOLERANCE_PERCENT};
 use mpu6050_sim::{FakeDelay, FakeI2c, FakeSpi, Mpu6050Model};
 
 /// Device address that the tests use: `AD0` low.
@@ -28,6 +28,23 @@ fn awake_model() -> RefCell<Mpu6050Model> {
     model.set_register(PWR_MGMT_1, 0);
 
     RefCell::new(model)
+}
+
+/// Returns an initialized model whose factory trim codes are 1 on every axis: a gyroscope
+/// trim of 3275 LSB (−3275 on Y) and an accelerometer trim of 1392.64 LSB.
+fn trimmed_model() -> RefCell<Mpu6050Model> {
+    let model = awake_model();
+    {
+        let mut model = model.borrow_mut();
+        for register in [0x0D, 0x0E, 0x0F] {
+            model.set_register(register, 0x01);
+        }
+
+        model.set_register(0x10, 0b00_01_01_01);
+        model.set_sample([100, -200, 16_000], 0, [-30, 20, 10]);
+    }
+
+    model
 }
 
 /// Defines each test once per driver API.
@@ -323,6 +340,39 @@ driver_tests! {
         }
 
         assert_eq!(aw!(imu.fifo_len()), Ok(300));
+    }
+
+    /// Checks that a device that responds with its factory trim passes, that the self-test
+    /// ran with the self-test bits on at ±250 °/s and ±8 g, and that it restored the
+    /// configuration.
+    self_test_passes_with_the_factory_response {
+        let model = trimmed_model();
+        model.borrow_mut().set_self_test_response([1_393; 3], [3_275, -3_275, 3_275]);
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        let mut delay = FakeDelay::new(&model);
+        aw!(imu.init(&Config::default(), &mut delay)).unwrap();
+        let before: Vec<u8> = [0x19, 0x1A, 0x1B, 0x1C].map(|r| model.borrow().register(r)).to_vec();
+
+        let report = aw!(imu.self_test(&mut delay)).unwrap();
+
+        assert!(report.passed(SELF_TEST_TOLERANCE_PERCENT), "{report:?}");
+        assert!(report.accel_change_percent.iter().all(|c| c.unwrap().abs() < 0.1));
+        let after: Vec<u8> = [0x19, 0x1A, 0x1B, 0x1C].map(|r| model.borrow().register(r)).to_vec();
+        assert_eq!(after, before, "restores rate, filter and ranges");
+        let writes: Vec<_> = model.borrow().writes().iter().map(|w| (w.register, w.value)).collect();
+        assert!(writes.contains(&(0x1B, 0xE0)), "gyro self-test at ±250 °/s");
+        assert!(writes.contains(&(0x1C, 0xF0)), "accel self-test at ±8 g");
+    }
+
+    /// Checks that a device without a self-test response fails.
+    self_test_fails_without_a_response {
+        let model = trimmed_model();
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+
+        let report = aw!(imu.self_test(&mut FakeDelay::new(&model))).unwrap();
+
+        assert!(!report.passed(SELF_TEST_TOLERANCE_PERCENT));
+        assert_eq!(report.gyro_change_percent, [Some(-100.0); 3]);
     }
 
     /// Checks register access by type.
