@@ -1,17 +1,18 @@
 # InvenSense MPU-6050 IMU
 
-[![Build Status](https://github.com/sunsided/mpu6050/workflows/Rust/badge.svg)](https://github.com/sunsided/mpu6050/actions)
+[![CI](https://github.com/sunsided/mpu6050/actions/workflows/ci.yml/badge.svg)](https://github.com/sunsided/mpu6050/actions/workflows/ci.yml)
 [![codecov](https://codecov.io/gh/sunsided/mpu6050/graph/badge.svg)](https://codecov.io/gh/sunsided/mpu6050)
+[![License](https://img.shields.io/badge/license-EUPL--1.2%20OR%20MIT%20OR%20Apache--2.0-blue)](#license)
 
 > Platform-agnostic Rust support for the InvenSense MPU-6050 accelerometer and gyroscope.
 
 > **Status:** tested against a behavioral model of the chip only, not yet on hardware.
 
-| Crate                                    | Description                                              |
-|------------------------------------------|----------------------------------------------------------|
-| [`mpu6050-registers`](mpu6050-registers) | A typed map of the MPU-6050's registers.                 |
-| [`mpu6050-ng`](mpu6050-ng)               | A blocking and async `embedded-hal` driver.              |
-| [`mpu6050-sim`](mpu6050-sim)             | A behavioral model for host tests. Not published.        |
+| Crate | Version | Description |
+|-------|---------|-------------|
+| [`mpu6050-registers`](https://github.com/sunsided/mpu6050/tree/main/mpu6050-registers) | [![crates.io](https://img.shields.io/crates/v/mpu6050-registers.svg)](https://crates.io/crates/mpu6050-registers) | A typed map of the MPU-6050's registers. |
+| [`mpu6050-ng`](https://github.com/sunsided/mpu6050/tree/main/mpu6050-ng) | [![crates.io](https://img.shields.io/crates/v/mpu6050-ng.svg)](https://crates.io/crates/mpu6050-ng) | A blocking and async `embedded-hal` driver. |
+| [`mpu6050-sim`](https://github.com/sunsided/mpu6050/tree/main/mpu6050-sim) | not published | A behavioral model for host tests. |
 
 ```mermaid
 flowchart LR
@@ -26,7 +27,7 @@ The driver is `mpu6050-ng` because the `mpu6050` name on crates.io belongs to an
 unrelated crate.
 
 ```sh
-task ci            # all checks, tests, embedded builds and the MSRV check
+task ci            # all checks, tests, embedded builds, MSRV, fuzz build and Kani proofs
 task build:xtensa  # the Xtensa ESP32 build; needs the esp toolchain
 ```
 
@@ -49,7 +50,14 @@ Copyright © 2026 Markus Mayer
 
 Triple licensed under your choice of either of:
 
-- European Union Public Licence, Version 1.2, ([LICENSE-EUPL](LICENSE-EUPL)
+- European Union Public Licence, Version 1.2, ([LICENSE-EUPL](https://github.com/sunsided/mpu6050/blob/main/LICENSE-EUPL)
   or https://joinup.ec.europa.eu/collection/eupl/eupl-text-eupl-12)
-- Apache License, Version 2.0, ([LICENSE-APACHE](LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or http://opensource.org/licenses/MIT)
+- Apache License, Version 2.0, ([LICENSE-APACHE](https://github.com/sunsided/mpu6050/blob/main/LICENSE-APACHE) or http://www.apache.org/licenses/LICENSE-2.0)
+- MIT license ([LICENSE-MIT](https://github.com/sunsided/mpu6050/blob/main/LICENSE-MIT) or http://opensource.org/licenses/MIT)
+
+## Contributing
+
+See [CONTRIBUTING.md](https://github.com/sunsided/mpu6050/blob/main/CONTRIBUTING.md). Unless you explicitly state otherwise, any
+contribution intentionally submitted for inclusion in this work by you shall be triple
+licensed as above, without any additional terms or conditions.
+
