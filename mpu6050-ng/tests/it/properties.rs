@@ -58,10 +58,13 @@ proptest! {
         let model = RefCell::new(model);
         let raw = Mpu6050::new(FakeI2c::new(&model), 0x68).read_raw().unwrap();
 
-        let word = |index: usize| i16::from_be_bytes([bytes[2 * index], bytes[2 * index + 1]]);
-        prop_assert_eq!(raw.accel, [word(0), word(1), word(2)]);
-        prop_assert_eq!(raw.temperature, word(3));
-        prop_assert_eq!(raw.gyro, [word(4), word(5), word(6)]);
+        let words: Vec<i16> = bytes
+            .chunks_exact(2)
+            .map(|pair| i16::from_be_bytes([pair[0], pair[1]]))
+            .collect();
+        prop_assert_eq!(&raw.accel[..], &words[..3]);
+        prop_assert_eq!(raw.temperature, words[3]);
+        prop_assert_eq!(&raw.gyro[..], &words[4..]);
     }
 
     /// Scaled values are finite, keep the sign of the raw value, and stay within full scale.

@@ -16,8 +16,11 @@ const ADDRESS: u8 = 0x68;
 /// `PWR_MGMT_1`, the register that resets and wakes the device.
 const PWR_MGMT_1: u8 = 0x6B;
 
-/// One millisecond, in nanoseconds of model time.
-const MS: u64 = 1_000_000;
+/// The reset time that `init` must wait, in nanoseconds of model time: 100 ms.
+const RESET_NS: u64 = 100_000_000;
+
+/// The clock settling time that `init` must wait, in nanoseconds of model time: 10 ms.
+const WAKE_UP_NS: u64 = 10_000_000;
 
 /// Returns a model that is awake, so that it accepts samples without a bring-up.
 fn awake_model() -> RefCell<Mpu6050Model> {
@@ -99,8 +102,8 @@ driver_tests! {
         );
 
         let at = |index: usize| model.writes()[index].at_ns;
-        assert!(at(1) - at(0) >= 100 * MS, "waits for the reset");
-        assert!(at(2) - at(1) >= 10 * MS, "waits for the clock");
+        assert!(at(1).abs_diff(at(0)) >= RESET_NS, "waits for the reset");
+        assert!(at(2).abs_diff(at(1)) >= WAKE_UP_NS, "waits for the clock");
         assert!(!model.is_sleeping());
     }
 
