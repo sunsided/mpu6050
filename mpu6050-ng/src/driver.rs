@@ -58,12 +58,18 @@ macro_rules! define_driver {
 
             /// Reads consecutive registers from `start` on into `buffer`, in one transfer.
             ///
+            /// `start` is a register address, 0x00 to 0x7F. On SPI, bit 7 of the first byte is
+            /// the read flag, so the adapter sets it and ignores bit 7 of `start`.
+            ///
             /// # Errors
             ///
             /// Returns the bus error if the transfer fails.
             $($async)? fn read_registers(&mut self, start: u8, buffer: &mut [u8]) -> Result<(), Self::Error>;
 
             /// Writes consecutive registers from `start` on, in one transfer.
+            ///
+            /// `start` is a register address, 0x00 to 0x7F. On SPI, bit 7 of the first byte is
+            /// the read flag, so the adapter clears it and ignores bit 7 of `start`.
             ///
             /// # Errors
             ///
