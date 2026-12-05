@@ -37,16 +37,13 @@ task build:xtensa  # the Xtensa ESP32 build; needs the esp toolchain
 
 ## Releasing
 
-Both crates share one version. From `main`, with the changes listed under
-`## [Unreleased]` in each crate's `CHANGELOG.md`:
-
-```sh
-cargo release <patch|minor|major>            # dry run
-cargo release <patch|minor|major> --execute
-```
-
-This pushes the tag `vX.Y.Z`. The release workflow then publishes both crates to crates.io and
-creates a GitHub Release with the `.crate` files.
+[release-plz](https://release-plz.dev/) does the releases (see
+[CONTRIBUTING.md](https://github.com/sunsided/mpu6050/blob/main/CONTRIBUTING.md)). Each merge to
+`main` updates a release PR. Merging it tags the changed crates (`mpu6050-registers-vX.Y.Z`,
+`vX.Y.Z` for `mpu6050-ng`) and creates the GitHub Releases. Each tag runs the publish workflow,
+which publishes the crate to crates.io via
+[trusted publishing](https://crates.io/docs/trusted-publishing) (no API token in the
+repository).
 
 ## License
 

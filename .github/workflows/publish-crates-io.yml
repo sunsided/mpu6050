@@ -1,12 +1,15 @@
-# Publishes a crate when release-plz pushes its <crate>-vX.Y.Z tag (mpu6050-registers, mpu6050-ng).
-# Runs in the `crates-io` environment, which only allows *-v*.*.* tags.
+# Publishes a crate when release-plz pushes its tag: vX.Y.Z for mpu6050-ng,
+# mpu6050-registers-vX.Y.Z for mpu6050-registers.
+# Runs in the `crates-io` environment, which must allow v*.*.* and *-v*.*.* tags.
 # crates.io trusted publishing is bound to this file name and environment: do not rename either.
 name: Publish
 
 on:
   push:
     tags:
-      # SemVer 2.0 releases and pre-releases (crate-v1.2.0, crate-v1.2.0-rc.1).
+      # SemVer 2.0 releases and pre-releases (v1.2.0, crate-v1.2.0-rc.1).
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+      - 'v[0-9]+.[0-9]+.[0-9]+-*'
       - '*-v[0-9]+.[0-9]+.[0-9]+'
       - '*-v[0-9]+.[0-9]+.[0-9]+-*'
 
@@ -54,8 +57,9 @@ jobs:
       - name: Resolve crate and version from the tag
         id: crate
         run: |
-          # Every published crate has its own <crate>-vX.Y.Z tags; there is no plain vX.Y.Z.
+          # The main crate has plain vX.Y.Z tags, every other published crate <crate>-vX.Y.Z.
           case "$GITHUB_REF_NAME" in
+            v[0-9]*) name="mpu6050-ng"; version="${GITHUB_REF_NAME#v}" ;;
             *-v[0-9]*) name="${GITHUB_REF_NAME%-v*}"; version="${GITHUB_REF_NAME##*-v}" ;;
             *) echo "::error::unexpected tag $GITHUB_REF_NAME"; exit 1 ;;
           esac

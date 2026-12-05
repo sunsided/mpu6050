@@ -86,13 +86,14 @@ hook and CI check the branch name. Bot branches (`release/*` from release-plz,
 - Keep the subject to 72 characters or fewer. Start it with a capital letter. Do not end it
   with a period. Then add a blank line and a body that explains *why*. The `commit-msg` hook
   checks the subject.
-- The changelog groups commits by their first verb (Add, Fix, Remove, Deprecate, ...). For
+- The first verb of the subject (Add, Fix, Remove, ...) sets only the version bump. For
   incompatible changes, write a `BREAKING CHANGE:` line in the body.
 - A PR merges with a merge commit, or as a squash. A squash uses the PR title and
   description. Write both with care. GitHub deletes the head branch after the merge.
 - Keep PRs focused. CI must be green.
-- Do not bump versions or edit `CHANGELOG.md` by hand. The releases are automatic (see
-  below).
+- Write a changelog entry under `[Unreleased]` for every user-visible change; mark breaking
+  ones `[**breaking**]`. Do not bump versions by hand: release-plz does that. The releases are
+  automatic (see below).
 
 ## Releases
 
@@ -101,7 +102,7 @@ implements it. In `0.x`, a minor bump is a breaking change.
 
 [release-plz](https://release-plz.dev/) does the releases. `mpu6050-registers` and
 `mpu6050-ng` each have their own version. Each merge to `main` updates a release PR. A merge
-of that PR tags the changed crates (`<crate>-vX.Y.Z`) and creates the GitHub Releases. Each
+of that PR tags the changed crates (`vX.Y.Z` for `mpu6050-ng`, `mpu6050-registers-vX.Y.Z`) and creates the GitHub Releases. Each
 tag then starts `publish-crates-io.yml`. This workflow publishes that crate to crates.io
 through trusted publishing. It runs in the protected `crates-io` environment.
 `mpu6050-sim` is never released.
