@@ -6,9 +6,30 @@
 //!
 //! The map has no banks. All registers can be read. Registers that the map marks as read-only
 //! do not implement [`WritableRegister`].
+//!
+//! ## Wire format
+//!
+//! Register addresses and values are 8 bits. A write sends the address, then the value. A
+//! read writes the address, then reads with a repeated start. Longer transfers move to the
+//! next address after each byte, so one read of 14 bytes from [`AccelXoutH`] returns the
+//! accelerometer, temperature and gyroscope values, each big endian.
+//!
+//! ```
+//! use mpu6050_registers::{ClockSource, GyroConfig, GyroFullScale, PwrMgmt1, Register};
+//!
+//! // Wake up with the X gyroscope PLL as clock: write 0x01 to PWR_MGMT_1 (0x6B).
+//! let wake = PwrMgmt1::new().with_sleep(false).with_clksel(ClockSource::PllGyroX);
+//! assert_eq!((PwrMgmt1::ADDRESS, u8::from(wake)), (0x6B, 0x01));
+//!
+//! let range = GyroConfig::new().with_fs_sel(GyroFullScale::Dps2000);
+//! assert_eq!(u8::from(range), 0x18);
+//! assert_eq!(GyroFullScale::Dps2000.lsb_per_dps(), 16.4);
+//! ```
 
 #![no_std]
 #![forbid(unsafe_code)]
+// Enables the `doc_cfg` feature when the `docsrs` configuration attribute is defined.
+#![cfg_attr(docsrs, feature(doc_cfg))]
 
 /// Exports commonly used traits.
 pub mod prelude {

@@ -1,0 +1,41 @@
+[package]
+name = "mpu6050-ng"
+description = "A platform-agnostic blocking and async embedded-hal driver for the InvenSense MPU-6050 IMU"
+categories = ["embedded", "hardware-support", "no-std"]
+keywords = ["embedded-hal-driver", "mpu6050", "imu", "accelerometer", "gyroscope"]
+readme = "README.md"
+# The tests need the unpublished mpu6050-sim crate.
+exclude = ["tests/"]
+version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+async = ["dep:embedded-hal-async"]
+defmt = ["dep:defmt", "mpu6050-registers/defmt"]
+
+[dependencies]
+defmt = { workspace = true, optional = true }
+embedded-hal.workspace = true
+embedded-hal-async = { workspace = true, optional = true }
+mpu6050-registers.workspace = true
+
+[dev-dependencies]
+embassy-futures.workspace = true
+embedded-hal-bus.workspace = true
+mpu6050-sim.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[package.metadata.release]
+pre-release-replacements = [
+    { file = "CHANGELOG.md", search = "## \\[Unreleased\\]", replace = "## [Unreleased]\n\n## [{{version}}] - {{date}}\n\n[{{version}}]: https://github.com/sunsided/mpu6050/releases/tag/v{{version}}", exactly = 1 },
+]

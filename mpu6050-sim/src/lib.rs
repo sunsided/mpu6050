@@ -1,0 +1,255 @@
+//! # InvenSense MPU-6050 behavioral model
+//!
+//! A register-level model of the MPU-6050 for host tests of drivers. It sits behind a
+//! [`fake_bus`] I²C bus ([`FakeI2c`]) and delay provider ([`FakeDelay`]), both of which
+//! implement the blocking and the async `embedded-hal` traits.
+//!
+//! The model implements:
+//!
+//! - the register protocol: a write starts with the register address, and later bytes of
+//!   the transaction write or read the following registers;
+//! - the reset values of `PWR_MGMT_1` and `WHO_AM_I`, and the reset through `DEVICE_RESET`;
+//! - `INT_STATUS`, which a read clears;
+//! - new samples ([`Mpu6050Model::set_sample`]), which set `DATA_RDY_INT` while the device
+//!   is awake.
+//!
+//! Every register write is logged with the model time ([`Mpu6050Model::writes`]), so tests
+//! can check the order of a bring-up and the delays in between.
+//!
+//! ## Not modelled
+//!
+//! Sampling, filters and the sample rate, the FIFO, the auxiliary I²C master, self-test,
+//! motion detection, the `INT` pin, and read-only registers: every register accepts writes.
+
+mod bus;
+
+pub use bus::{FakeDelay, FakeI2c};
+
+use mpu6050_registers::{
+    AccelXoutH, DEFAULT_DEVICE_ADDRESS, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, WhoAmI,
+};
+
+/// A register write that the model received.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Write {
+    /// The register address.
+    pub register: u8,
+    /// The written value.
+    pub value: u8,
+    /// Model time of the write, in nanoseconds since the model was created.
+    pub at_ns: u64,
+}
+
+/// A behavioral model of the MPU-6050.
+#[derive(Debug, Clone)]
+pub struct Mpu6050Model {
+    /// Register values, by address. The map ends at `0x75`; the rest pads the 8-bit pointer.
+    registers: [u8; 256],
+    /// The 7-bit bus address.
+    address: u8,
+    /// The register that the next data byte reads or writes.
+    pointer: u8,
+    /// `true` after a write start, until the register address byte arrived.
+    awaiting_pointer: bool,
+    /// Model time, in nanoseconds. Only the delay provider advances it.
+    now_ns: u64,
+    /// All register writes, oldest first.
+    writes: Vec<Write>,
+}
+
+impl Default for Mpu6050Model {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Mpu6050Model {
+    /// Creates a device at [`DEFAULT_DEVICE_ADDRESS`] with the reset values.
+    #[must_use]
+    pub fn new() -> Self {
+        let mut model = Self {
+            registers: [0; 256],
+            address: DEFAULT_DEVICE_ADDRESS,
+            pointer: 0,
+            awaiting_pointer: false,
+            now_ns: 0,
+            writes: Vec::new(),
+        };
+        model.reset_registers();
+
+        model
+    }
+
+    /// Moves the device to another bus address, as the `AD0` pin does.
+    #[must_use]
+    pub fn with_address(mut self, address: u8) -> Self {
+        self.address = address;
+        self
+    }
+
+    /// Returns the 7-bit bus address.
+    #[must_use]
+    pub fn address(&self) -> u8 {
+        self.address
+    }
+
+    /// Returns the value of a register, without the side effects of a bus read.
+    #[must_use]
+    pub fn register(&self, register: u8) -> u8 {
+        self.registers[usize::from(register)]
+    }
+
+    /// Sets a register, without the side effects or the log entry of a bus write.
+    pub fn set_register(&mut self, register: u8, value: u8) {
+        self.registers[usize::from(register)] = value;
+    }
+
+    /// Returns all register writes over the bus, oldest first.
+    #[must_use]
+    pub fn writes(&self) -> &[Write] {
+        &self.writes
+    }
+
+    /// Returns the model time, in nanoseconds.
+    #[must_use]
+    pub fn now_ns(&self) -> u64 {
+        self.now_ns
+    }
+
+    /// Advances the model time.
+    pub fn advance_ns(&mut self, ns: u64) {
+        self.now_ns += ns;
+    }
+
+    /// Returns `true` while `PWR_MGMT_1.SLEEP` is set.
+    #[must_use]
+    pub fn is_sleeping(&self) -> bool {
+        PwrMgmt1::from(self.register(PwrMgmt1::ADDRESS)).sleep()
+    }
+
+    /// Stores a new sample in the data registers and sets `DATA_RDY_INT`.
+    ///
+    /// Values are in LSB, axes in X, Y, Z order. Ignored while the device sleeps, because
+    /// the device does not sample then.
+    pub fn set_sample(&mut self, accel: [i16; 3], temperature: i16, gyro: [i16; 3]) {
+        if self.is_sleeping() {
+            return;
+        }
+
+        let words = [
+            accel[0],
+            accel[1],
+            accel[2],
+            temperature,
+            gyro[0],
+            gyro[1],
+            gyro[2],
+        ];
+        for (register, word) in (AccelXoutH::ADDRESS..).step_by(2).zip(words) {
+            let [high, low] = word.to_be_bytes();
+            self.set_register(register, high);
+            self.set_register(register + 1, low);
+        }
+
+        let status = IntStatus::from(self.register(IntStatus::ADDRESS)).with_data_rdy_int(true);
+        self.set_register(IntStatus::ADDRESS, status.into());
+    }
+
+    /// Handles a start condition. A write starts with the register address.
+    fn i2c_start(&mut self, is_read: bool) -> bool {
+        self.awaiting_pointer = !is_read;
+        true
+    }
+
+    /// Handles a byte from the controller: the register address, or a register value.
+    fn i2c_write(&mut self, byte: u8) -> bool {
+        if self.awaiting_pointer {
+            self.pointer = byte;
+            self.awaiting_pointer = false;
+        } else {
+            self.write_register(self.pointer, byte);
+            self.pointer = self.pointer.wrapping_add(1);
+        }
+
+        true
+    }
+
+    /// Sends the register at the pointer and moves the pointer on.
+    fn i2c_read(&mut self) -> u8 {
+        let register = self.pointer;
+        let value = self.register(register);
+        self.pointer = self.pointer.wrapping_add(1);
+
+        if register == IntStatus::ADDRESS {
+            self.set_register(register, 0);
+        }
+
+        value
+    }
+
+    /// Writes a register over the bus: logs it, and resets the device on `DEVICE_RESET`.
+    fn write_register(&mut self, register: u8, value: u8) {
+        self.writes.push(Write {
+            register,
+            value,
+            at_ns: self.now_ns,
+        });
+
+        if register == PwrMgmt1::ADDRESS && PwrMgmt1::from(value).device_reset() {
+            self.reset_registers();
+        } else {
+            self.set_register(register, value);
+        }
+    }
+
+    /// Sets all registers to their reset values.
+    fn reset_registers(&mut self) {
+        self.registers = [0; 256];
+        self.set_register(PwrMgmt1::ADDRESS, PwrMgmt1::new().into());
+        self.set_register(WhoAmI::ADDRESS, MPU6050_WHO_AM_I);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Checks that a burst write logs consecutive registers and a reset restores the defaults.
+    #[test]
+    fn burst_write_and_reset() {
+        let mut model = Mpu6050Model::new();
+        model.i2c_start(false);
+        for byte in [0x19, 9, 0x03] {
+            model.i2c_write(byte);
+        }
+
+        assert_eq!((model.register(0x19), model.register(0x1A)), (9, 0x03));
+
+        model.i2c_start(false);
+        model.i2c_write(PwrMgmt1::ADDRESS);
+        model.i2c_write(0x80);
+
+        assert_eq!(model.register(0x19), 0);
+        assert!(model.is_sleeping());
+        assert_eq!(model.writes().len(), 3);
+    }
+
+    /// Checks that samples need an awake device and that reading `INT_STATUS` clears it.
+    #[test]
+    fn samples_set_data_ready_until_read() {
+        let mut model = Mpu6050Model::new();
+        model.set_sample([1, 2, 3], 4, [5, 6, 7]);
+        assert_eq!(model.register(IntStatus::ADDRESS), 0);
+
+        model.set_register(PwrMgmt1::ADDRESS, 0);
+        model.set_sample([1, 2, 3], 4, [5, 6, -1]);
+        model.i2c_start(false);
+        model.i2c_write(IntStatus::ADDRESS);
+        model.i2c_start(true);
+
+        assert_eq!(model.i2c_read(), 0x01);
+        assert_eq!(model.i2c_read(), 0x00);
+        assert_eq!(model.register(0x48), 0xFF);
+        assert_eq!(model.register(IntStatus::ADDRESS), 0);
+    }
+}

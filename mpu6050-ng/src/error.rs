@@ -1,0 +1,41 @@
+//! Driver errors.
+
+use core::fmt;
+use mpu6050_registers::MPU6050_WHO_AM_I;
+
+/// An error of the driver. `E` is the error type of the I²C bus.
+///
+/// New variants are not a breaking change: the enum is `#[non_exhaustive]`.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub enum Error<E> {
+    /// The I²C transfer failed. A NACK of the address usually means wiring, power, or an
+    /// `AD0` level that does not match the address.
+    Bus(E),
+    /// `WHO_AM_I` holds this value instead of [`MPU6050_WHO_AM_I`]. The device is not an
+    /// MPU-6050, or it is a clone with a different identity. Use
+    /// [`Mpu6050::read_sample`](crate::Mpu6050::read_sample) without
+    /// [`init`](crate::Mpu6050::init) at your own risk.
+    UnexpectedDevice(u8),
+}
+
+impl<E> From<E> for Error<E> {
+    fn from(error: E) -> Self {
+        Self::Bus(error)
+    }
+}
+
+impl<E: fmt::Debug> fmt::Display for Error<E> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bus(error) => write!(f, "the I²C transfer failed: {error:?}"),
+            Self::UnexpectedDevice(value) => write!(
+                f,
+                "WHO_AM_I is {value:#04x}, not {MPU6050_WHO_AM_I:#04x}: not an MPU-6050"
+            ),
+        }
+    }
+}
+
+impl<E: fmt::Debug> core::error::Error for Error<E> {}

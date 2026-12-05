@@ -1,24 +1,35 @@
 [workspace]
 resolver = "3"
-members = ["mpu6050-registers", "mpu6050"]
+members = ["mpu6050-registers", "mpu6050-ng", "mpu6050-sim"]
 
 [workspace.package]
 version = "0.1.0"
 authors = ["Markus Mayer <widemeadows@gmail.com>"]
 license = "EUPL-1.2 OR MIT OR Apache-2.0"
+repository = "https://github.com/sunsided/mpu6050"
 edition = "2024"
 rust-version = "1.85"
-publish = false
+
+[workspace.dependencies]
+bitfield-struct = "0.13.0"
+defmt = "1.0.1"
+embassy-futures = "0.1.2"
+embedded-hal = "1.0.0"
+embedded-hal-async = "1.0.0"
+embedded-hal-bus = "0.3.0"
+fake-bus = "0.1.0"
+hardware-registers = "0.4.1"
+mpu6050-registers = { version = "0.1.0", path = "mpu6050-registers" }
+# Path only: a dev-dependency without a version is dropped on publish, so the unpublished
+# model never has to be on crates.io.
+mpu6050-sim = { path = "mpu6050-sim" }
+
+[workspace.lints.rust]
+missing_docs = "warn"
+unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 pedantic = { level = "warn", priority = -1 }
 missing_docs_in_private_items = "warn"
 # Modules with submodules use `name.rs` plus `name/`, never `name/mod.rs`.
 mod_module_files = "deny"
-
-[workspace.dependencies]
-bitfield-struct = "0.13.0"
-defmt = "1.0.1"
-embedded-hal = "1.0.0"
-hardware-registers = "0.4.1"
-mpu6050-registers = { path = "mpu6050-registers" }
