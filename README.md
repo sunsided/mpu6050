@@ -60,4 +60,3 @@ Triple licensed under your choice of either of:
 See [CONTRIBUTING.md](https://github.com/sunsided/mpu6050/blob/main/CONTRIBUTING.md). Unless you explicitly state otherwise, any
 contribution intentionally submitted for inclusion in this work by you shall be triple
 licensed as above, without any additional terms or conditions.
-
