@@ -244,8 +244,8 @@ tasks:
         cmd: |
           cd examples/{{.ITEM}}
           cargo fmt --check
-          cargo clippy --release --locked -- -D warnings
-          cargo build --release --locked
+          cargo clippy --release -- -D warnings
+          cargo build --release
           find target -path '*/release/mpu6050-example-*' -type f -perm -u+x | head -1 | xargs llvm-size
 
   clean:
