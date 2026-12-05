@@ -6,6 +6,8 @@ git_only = true
 release_always = false
 # Runs cargo-semver-checks on library crates; API breaks force a major bump.
 semver_check = true
+# CHANGELOG.md entries are written by hand under [Unreleased]; release-plz turns that heading
+# into the version (see [changelog]).
 changelog_update = true
 git_release_enable = true
 # Versions are SemVer 2.0; pre-release versions (1.2.0-rc.1) become GitHub pre-releases.
@@ -24,10 +26,19 @@ custom_minor_increment_regex = "\\A(Break|Change|Rename|Replace|Remove|Drop|Dele
 # From 1.0.0 on, replace the line above with these two (per [[package]] in a mixed workspace):
 # custom_minor_increment_regex = "\\A(Add|Introduce|Support|Allow|Implement|Expose)\\b"
 # custom_major_increment_regex = "\\ABreak\\b|(?m:^BREAKING CHANGE:)"
-# Tag names: release-plz defaults to "v{{ version }}" with one public crate and
-# "{{ package }}-v{{ version }}" with several. Leave unset to keep those defaults.
+# Tag names are set per [[package]] below, not left to the release-plz defaults: the main
+# crate is tagged "v{{ version }}" (Wokwi `github:` chip references and older Release links
+# use it), every other published crate "{{ package }}-v{{ version }}".
 
 [changelog]
+# CHANGELOG.md entries are hand-written under [Unreleased] in the change that makes them.
+# release-plz only adds the version heading above them: the body renders no commit groups.
+# The parsers stay so that release-plz sees releasable commits; they feed only the bump.
+body = """
+## [{{ version | trim_start_matches(pat="v") }}]{%- if release_link -%}({{ release_link }}){% endif %} - {{ timestamp | date(format="%Y-%m-%d") }}
+"""
+# Keep the blank lines around the heading.
+trim = false
 commit_parsers = [
   { message = "^(Merge|Release|Bump version)\\b", skip = true },
   # Dependabot subjects carry an ecosystem prefix (templates/.github/dependabot.yml).
@@ -41,15 +52,15 @@ commit_parsers = [
   { message = "^.*", group = "Changed" },
 ]
 
-# Per-crate overrides. Both published crates use the default "{{ package }}-v{{ version }}" tags.
-# Examples:
-# [[package]]
-# name = "my-crate"
-# git_tag_name = "v{{ version }}"   # the main crate of a multi-crate repo keeps plain vX.Y.Z tags
-#
-# [[package]]
-# name = "internal-helpers"
-# release = false                   # never released (also set publish = false in its Cargo.toml)
+# Per-crate overrides. publish-crates-io.yml maps v* tags to mpu6050-ng and
+# mpu6050-registers-v* tags to mpu6050-registers.
+[[package]]
+name = "mpu6050-ng"
+git_tag_name = "v{{ version }}"
+
+[[package]]
+name = "mpu6050-registers"
+git_tag_name = "{{ package }}-v{{ version }}"
 
 # Test support: the behavioral model is never published (publish = false) and never tagged.
 [[package]]
