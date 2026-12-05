@@ -1,13 +1,16 @@
 //! # InvenSense MPU-6050 behavioral model
 //!
-//! A register-level model of the MPU-6050 for host tests of drivers. It sits behind a
-//! [`fake_bus`] I²C bus ([`FakeI2c`]) and delay provider ([`FakeDelay`]), both of which
-//! implement the blocking and the async `embedded-hal` traits.
+//! A register-level model of the MPU-6050 and MPU-6000 for host tests of drivers. It sits
+//! behind a [`fake_bus`] I²C bus ([`FakeI2c`]) or SPI bus ([`FakeSpi`], MPU-6000 only) and a
+//! delay provider ([`FakeDelay`]), all of which implement the blocking and the async
+//! `embedded-hal` traits.
 //!
 //! The model implements:
 //!
-//! - the register protocol: a write starts with the register address, and later bytes of
-//!   the transaction write or read the following registers;
+//! - the register protocol: an I²C write starts with the register address, an SPI
+//!   transaction with the address and the read bit (bit 7), and later bytes of the
+//!   transaction write or read the following registers;
+//! - `USER_CTRL.I2C_IF_DIS`: the device then NACKs every I²C start condition;
 //! - the reset values of `PWR_MGMT_1` and `WHO_AM_I`, and the reset through `DEVICE_RESET`;
 //! - `INT_STATUS`, which a read clears;
 //! - new samples ([`Mpu6050Model::set_sample`]), which set `DATA_RDY_INT` while the device
@@ -33,11 +36,12 @@
 mod bus;
 mod faults;
 
-pub use bus::{FakeDelay, FakeI2c};
+pub use bus::{FakeDelay, FakeI2c, FakeSpi};
 
 use faults::Faults;
 use mpu6050_registers::{
-    AccelXoutH, DEFAULT_DEVICE_ADDRESS, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, WhoAmI,
+    AccelXoutH, DEFAULT_DEVICE_ADDRESS, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register, UserCtrl,
+    WhoAmI,
 };
 
 /// A register write that the model received.
@@ -51,7 +55,22 @@ pub struct Write {
     pub at_ns: u64,
 }
 
-/// A behavioral model of the MPU-6050.
+/// The state of an SPI transaction.
+#[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
+enum SpiPhase {
+    /// The next byte is the register address with the read bit.
+    #[default]
+    Command,
+    /// Later bytes read registers.
+    Read,
+    /// Later bytes write registers.
+    Write,
+}
+
+/// Bit 7 of the first SPI byte: set for a read, clear for a write.
+const SPI_READ: u8 = 0x80;
+
+/// A behavioral model of the MPU-6050 and MPU-6000.
 #[derive(Debug, Clone)]
 pub struct Mpu6050Model {
     /// Register values, by address. The map ends at `0x75`; the rest pads the 8-bit pointer.
@@ -62,6 +81,8 @@ pub struct Mpu6050Model {
     pointer: u8,
     /// `true` after a write start, until the register address byte arrived.
     awaiting_pointer: bool,
+    /// The state of the current SPI transaction.
+    spi_phase: SpiPhase,
     /// Model time, in nanoseconds. Only the delay provider advances it.
     now_ns: u64,
     /// All register writes, oldest first.
@@ -85,6 +106,7 @@ impl Mpu6050Model {
             address: DEFAULT_DEVICE_ADDRESS,
             pointer: 0,
             awaiting_pointer: false,
+            spi_phase: SpiPhase::Command,
             now_ns: 0,
             writes: Vec::new(),
             faults: Faults::default(),
@@ -192,7 +214,9 @@ impl Mpu6050Model {
 
     /// Handles a start condition. A write starts with the register address.
     fn i2c_start(&mut self, is_read: bool) -> bool {
-        if self.faults.nacks_start() {
+        if self.faults.nacks_start()
+            || UserCtrl::from(self.register(UserCtrl::ADDRESS)).i2c_if_dis()
+        {
             return false;
         }
 
@@ -206,15 +230,50 @@ impl Mpu6050Model {
             self.pointer = byte;
             self.awaiting_pointer = false;
         } else {
-            self.write_register(self.pointer, byte);
-            self.pointer = self.pointer.wrapping_add(1);
+            self.write_next(byte);
         }
 
         true
     }
 
-    /// Sends the register at the pointer and moves the pointer on.
+    /// Sends the register at the pointer over I²C.
     fn i2c_read(&mut self) -> u8 {
+        self.read_next()
+    }
+
+    /// Handles a chip select: the next byte is a command.
+    fn spi_select(&mut self) {
+        self.spi_phase = SpiPhase::Command;
+    }
+
+    /// Handles one SPI byte. Returns the byte that the device sends at the same time.
+    fn spi_transfer(&mut self, mosi: u8) -> u8 {
+        match self.spi_phase {
+            SpiPhase::Command => {
+                self.pointer = mosi & !SPI_READ;
+                self.spi_phase = if mosi & SPI_READ == 0 {
+                    SpiPhase::Write
+                } else {
+                    SpiPhase::Read
+                };
+                0
+            }
+            SpiPhase::Read => self.read_next(),
+            SpiPhase::Write => {
+                self.write_next(mosi);
+                0
+            }
+        }
+    }
+
+    /// Writes the register at the pointer and moves the pointer on.
+    fn write_next(&mut self, value: u8) {
+        self.write_register(self.pointer, value);
+        self.pointer = self.pointer.wrapping_add(1);
+    }
+
+    /// Reads the register at the pointer and moves the pointer on.
+    fn read_next(&mut self) -> u8 {
         let register = self.pointer;
         let value = self.register(register);
         self.pointer = self.pointer.wrapping_add(1);

@@ -8,7 +8,7 @@ use core::cell::RefCell;
 use embedded_hal::i2c::{ErrorKind, NoAcknowledgeSource};
 use mpu6050_ng::registers::{AccelFullScale, IntPinCfg};
 use mpu6050_ng::{Config, Error};
-use mpu6050_sim::{FakeDelay, FakeI2c, Mpu6050Model};
+use mpu6050_sim::{FakeDelay, FakeI2c, FakeSpi, Mpu6050Model};
 
 /// Device address that the tests use: `AD0` low.
 const ADDRESS: u8 = 0x68;
@@ -165,6 +165,38 @@ driver_tests! {
         assert_eq!(model.borrow().writes(), []);
     }
 
+    /// Checks the SPI bring-up of the MPU-6000: the signal path reset after the device
+    /// reset, both with their delay, then I²C turned off before the configuration.
+    spi_init_resets_the_signal_paths_and_turns_off_i2c {
+        let model = RefCell::new(Mpu6050Model::new());
+        let mut imu = Driver::new_spi(FakeSpi::new(&model));
+
+        aw!(imu.init(&Config::default(), &mut FakeDelay::new(&model))).unwrap();
+
+        let writes: Vec<_> = model.borrow().writes().iter().map(|w| (w.register, w.value)).collect();
+        assert_eq!(
+            writes[..4],
+            [(0x6B, 0x80), (0x68, 0x07), (0x6A, 0x10), (0x6B, 0x01)]
+        );
+        let at = |index: usize| model.borrow().writes()[index].at_ns;
+        assert!(at(1).abs_diff(at(0)) >= RESET_NS, "waits for the device reset");
+        assert!(at(2).abs_diff(at(1)) >= RESET_NS, "waits for the signal path reset");
+
+        let mut over_i2c = Driver::new(FakeI2c::new(&model), ADDRESS);
+        assert!(aw!(over_i2c.verify_identity()).is_err(), "I²C is off");
+    }
+
+    /// Checks a burst read over SPI.
+    spi_reads_samples {
+        let model = awake_model();
+        model.borrow_mut().set_sample([1, -2, 3], 4, [-5, 6, -7]);
+        let mut imu = Driver::new_spi(FakeSpi::new(&model));
+
+        let raw = aw!(imu.read_raw()).unwrap();
+
+        assert_eq!((raw.accel, raw.temperature, raw.gyro), ([1, -2, 3], 4, [-5, 6, -7]));
+    }
+
     /// Checks the decoding and scaling of a burst read.
     read_sample_decodes_big_endian_values {
         let model = awake_model();
@@ -246,7 +278,7 @@ fn errors_display_their_cause() {
 
     assert_eq!(
         Error::<ErrorKind>::UnexpectedDevice(0x70).to_string(),
-        "WHO_AM_I is 0x70, not 0x68: not an MPU-6050"
+        "WHO_AM_I is 0x70, not 0x68: not an MPU-6050 or MPU-6000"
     );
-    assert!(bus.to_string().starts_with("the I²C transfer failed"));
+    assert!(bus.to_string().starts_with("the bus transfer failed"));
 }

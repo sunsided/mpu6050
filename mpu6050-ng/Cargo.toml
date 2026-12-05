@@ -1,8 +1,8 @@
 [package]
 name = "mpu6050-ng"
-description = "A platform-agnostic blocking and async embedded-hal driver for the InvenSense MPU-6050 IMU"
+description = "A platform-agnostic blocking and async embedded-hal driver for the InvenSense MPU-6050 and MPU-6000 IMUs, on I²C and SPI"
 categories = ["embedded", "hardware-support", "no-std"]
-keywords = ["embedded-hal-driver", "mpu6050", "imu", "accelerometer", "gyroscope"]
+keywords = ["embedded-hal-driver", "mpu6050", "mpu6000", "imu", "gyroscope"]
 readme = "README.md"
 # The tests need the unpublished mpu6050-sim crate.
 exclude = ["tests/"]

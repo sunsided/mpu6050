@@ -1,7 +1,8 @@
-//! # MPU-6050 driver
+//! # MPU-6050 and MPU-6000 driver
 //!
-//! A `no_std` driver for the InvenSense MPU-6050 accelerometer and gyroscope on I²C, built on
-//! [`embedded-hal`] 1.0. Enable the `async` feature for the same driver on
+//! A `no_std` driver for the InvenSense MPU-6050 and MPU-6000 accelerometers and gyroscopes,
+//! built on [`embedded-hal`] 1.0. The MPU-6050 uses I²C ([`Mpu6050::new`]); the MPU-6000
+//! uses I²C or SPI ([`Mpu6050::new_spi`]). Enable the `async` feature for the same driver on
 //! [`embedded-hal-async`] in [`asynch`].
 //!
 //! [`Mpu6050::init`] brings the device up with a [`Config`], and [`Mpu6050::read_sample`]
@@ -43,23 +44,26 @@
 //!
 //! ## Platforms
 //!
-//! The driver needs only an I²C bus and a delay provider, through the `embedded-hal` 1.0
-//! traits. It does not allocate and does not use atomics, so it runs on every target with
+//! The driver needs only an I²C or SPI bus and a delay provider, through the `embedded-hal`
+//! 1.0 traits. It does not allocate and does not use atomics, so it runs on every target with
 //! `core`, including Cortex-M0+ and RISC-V without atomics. [`RawSample::scale`] uses `f32`,
 //! which compiles to software floating point on cores without an FPU.
 //!
 //! | Platform | Driver | Bus and delay |
 //! |----------|--------|---------------|
-//! | Bare-metal HALs: `esp-hal`, `stm32f4xx-hal`, `rp2040-hal`, `rp235x-hal`, `nrf-hal`, `atsamd-hal` | [`Mpu6050`] | The HAL's blocking I²C peripheral and delay |
-//! | Embassy: `embassy-stm32`, `embassy-rp`, `embassy-nrf`, `esp-hal` in async mode | [`asynch::Mpu6050`] | The async I²C driver and `embassy_time::Delay` |
+//! | Bare-metal HALs: `esp-hal`, `stm32f4xx-hal`, `rp2040-hal`, `rp235x-hal`, `nrf-hal`, `atsamd-hal` | [`Mpu6050`] | The HAL's blocking I²C or SPI peripheral and delay |
+//! | Embassy: `embassy-stm32`, `embassy-rp`, `embassy-nrf`, `esp-hal` in async mode | [`asynch::Mpu6050`] | The async I²C or SPI driver and `embassy_time::Delay` |
 //! | RTIC | Either | The HAL's types |
 //! | Linux, such as a Raspberry Pi: `linux-embedded-hal` | [`Mpu6050`] | `I2cdev` and `Delay` |
 //!
 //! To share the bus with other devices, pass a bus device from `embedded-hal-bus`
 //! (`RefCellDevice`, `CriticalSectionDevice`, `MutexDevice`) or, for the async driver, from
-//! `embassy-embedded-hal::shared_bus`. [`Mpu6050::release`] returns the bus.
+//! `embassy-embedded-hal::shared_bus`. On SPI, the `SpiDevice` owns the chip select, so a
+//! shared SPI bus works the same way. [`Mpu6050::release`] returns the bus.
 //!
 //! ## Wiring
+//!
+//! ### I²C (MPU-6050, MPU-6000)
 //!
 //! Connect `SDA`, `SCL`, `VCC` and `GND`. The address is
 //! [`DEFAULT_DEVICE_ADDRESS`](registers::DEFAULT_DEVICE_ADDRESS) with `AD0` low, and
@@ -67,6 +71,25 @@
 //! The bus runs at up to 400 kHz. `INT` is optional: with the default [`Config`], it pulses
 //! high for each new sample, so an interrupt or `embedded_hal_async::digital::Wait` can
 //! replace polling [`Mpu6050::data_ready`].
+//!
+//! ### SPI (MPU-6000)
+//!
+//! Connect `SCLK`, `SDI` (MOSI), `SDO` (MISO), `/CS`, `VCC` and `GND`. Set up the bus as
+//! [`SpiInterface`] describes: mode 0 or 3, at up to 1 MHz.
+//!
+//! ```
+//! # use core::cell::RefCell;
+//! # use mpu6050_sim::{FakeDelay, FakeSpi, Mpu6050Model};
+//! use mpu6050_ng::{Config, Mpu6050};
+//! # let model = RefCell::new(Mpu6050Model::new());
+//! # let (spi, mut delay) = (FakeSpi::new(&model), FakeDelay::new(&model));
+//!
+//! // `spi` is an `embedded_hal::spi::SpiDevice`, for example an `ExclusiveDevice` from
+//! // `embedded-hal-bus` with the chip select pin.
+//! let mut imu = Mpu6050::new_spi(spi);
+//! imu.init(&Config::default(), &mut delay)?;
+//! # Ok::<(), mpu6050_ng::Error<embedded_hal::spi::ErrorKind>>(())
+//! ```
 //!
 //! [`embedded-hal`]: https://crates.io/crates/embedded-hal
 //! [`embedded-hal-async`]: https://crates.io/crates/embedded-hal-async
@@ -83,6 +106,7 @@ mod blocking;
 mod config;
 mod driver;
 mod error;
+mod interface;
 mod sample;
 #[cfg(kani)]
 mod verification;
@@ -92,9 +116,10 @@ mod verification;
 #[doc = include_str!("../README.md")]
 mod readme_doctests {}
 
-pub use blocking::Mpu6050;
+pub use blocking::{Interface, Mpu6050};
 pub use config::Config;
 pub use error::Error;
+pub use interface::{I2cInterface, SpiInterface};
 pub use mpu6050_registers as registers;
 pub use sample::{RawSample, Sample};
 

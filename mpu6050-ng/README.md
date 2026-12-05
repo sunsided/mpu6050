@@ -1,4 +1,4 @@
-# InvenSense MPU-6050 Driver
+# InvenSense MPU-6050 and MPU-6000 Driver
 
 [![Crates.io][crates-image]][crates-link]
 [![Docs][docs-image]][docs-link]
@@ -9,8 +9,8 @@
 [![Apache 2.0 licensed][license-apache-image]][license-apache-link]
 [![MIT licensed][license-mit-image]][license-mit-link]
 
-> A platform-agnostic `no_std` driver for the InvenSense MPU-6050 accelerometer and
-> gyroscope, blocking and async.
+> A platform-agnostic `no_std` driver for the InvenSense MPU-6050 and MPU-6000
+> accelerometers and gyroscopes, on I²C and SPI, blocking and async.
 
 > **Status:** tested against a behavioral model of the chip only, not yet on hardware.
 
@@ -27,18 +27,20 @@ if imu.data_ready()? {
 }
 ```
 
-The `async` feature adds the same API on `embedded-hal-async` in `mpu6050_ng::asynch`.
+For the MPU-6000 on SPI, `Mpu6050::new_spi(spi)` takes an `embedded_hal::spi::SpiDevice`;
+the rest of the API is the same. The `async` feature adds the same API on
+`embedded-hal-async` in `mpu6050_ng::asynch`.
 `read`, `write` and `modify` give typed access to every register.
 
 ## Platforms
 
-The driver needs only the `embedded-hal` 1.0 `I2c` and `DelayNs` traits. It does not allocate
+The driver needs only the `embedded-hal` 1.0 `I2c` or `SpiDevice` trait, and `DelayNs`. It does not allocate
 and does not use atomics.
 
 | Platform | Driver | Bus and delay |
 |----------|--------|---------------|
-| Bare-metal HALs: `esp-hal`, `stm32f4xx-hal`, `rp2040-hal`, `rp235x-hal`, `nrf-hal`, `atsamd-hal` | `Mpu6050` | The HAL's blocking I²C peripheral and delay |
-| Embassy: `embassy-stm32`, `embassy-rp`, `embassy-nrf`, `esp-hal` in async mode | `asynch::Mpu6050` | The async I²C driver and `embassy_time::Delay` |
+| Bare-metal HALs: `esp-hal`, `stm32f4xx-hal`, `rp2040-hal`, `rp235x-hal`, `nrf-hal`, `atsamd-hal` | `Mpu6050` | The HAL's blocking I²C or SPI peripheral and delay |
+| Embassy: `embassy-stm32`, `embassy-rp`, `embassy-nrf`, `esp-hal` in async mode | `asynch::Mpu6050` | The async I²C or SPI driver and `embassy_time::Delay` |
 | RTIC | Either | The HAL's types |
 | Linux, such as a Raspberry Pi: `linux-embedded-hal` | `Mpu6050` | `I2cdev` and `Delay` |
 
@@ -49,8 +51,10 @@ or `embassy-embedded-hal::shared_bus` for the async driver.
 
 ## Wiring
 
-Connect `SDA`, `SCL`, `VCC` and `GND`. The address is `0x68` with `AD0` low and `0x69` with
-`AD0` high. `INT` is optional: by default it pulses high for each new sample.
+On I²C, connect `SDA`, `SCL`, `VCC` and `GND`. The address is `0x68` with `AD0` low and
+`0x69` with `AD0` high. On SPI (MPU-6000 only), connect `SCLK`, `SDI`, `SDO`, `/CS`, `VCC`
+and `GND`, and run the bus in mode 0 or 3 at up to 1 MHz. `INT` is optional: by default it
+pulses high for each new sample.
 
 ## Sources
 
