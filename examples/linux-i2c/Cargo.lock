@@ -57,9 +57,9 @@ checksum = "361a90feb7004eca4019fb28352a9465666b24f840f5c3cddf0ff13920590b89"
 
 [[package]]
 name = "hardware-registers"
-version = "0.4.1"
+version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f976dc13fb88f8e7b1dc5dd324debd2eefd7d6e9627ffe7801080f388163aa4d"
+checksum = "f6b7a0672de33183ac8ab7ba2c3be881a8e35cada29636a08f3bc76680085188"
 
 [[package]]
 name = "i2cdev"
@@ -102,7 +102,7 @@ dependencies = [
 
 [[package]]
 name = "mpu6050-ng"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "embedded-hal",
  "mpu6050-registers",
@@ -110,7 +110,7 @@ dependencies = [
 
 [[package]]
 name = "mpu6050-registers"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bitfield-struct",
  "hardware-registers",

@@ -5,6 +5,12 @@ This project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- [**breaking**] Updated to `hardware-registers` 0.5. `REGISTER_ADDRESS` and `Backing` now come
+  from `hardware_registers::Register` instead of `I2CRegister`, so
+  `I2CRegister::REGISTER_ADDRESS` and `I2CRegister::Backing` paths no longer resolve.
+
 ## [0.1.1](https://github.com/sunsided/mpu6050/compare/mpu6050-registers-v0.1.0...mpu6050-registers-v0.1.1) - 2026-12-05
 
 ### Added
