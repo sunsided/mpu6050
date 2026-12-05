@@ -95,6 +95,10 @@ fn i2c_master_and_fifo() {
 /// Checks register addresses at the ends and edges of the map.
 #[test]
 fn addresses() {
+    assert_eq!(XaOffsH::ADDRESS, 0x06);
+    assert_eq!(ZaOffsLTc::ADDRESS, 0x0B);
+    assert_eq!(XgOffsUsrH::ADDRESS, 0x13);
+    assert_eq!(ZgOffsUsrL::ADDRESS, 0x18);
     assert_eq!(SelfTestX::ADDRESS, 0x0D);
     assert_eq!(SmplrtDiv::ADDRESS, 0x19);
     assert_eq!(AccelXoutH::ADDRESS, 0x3B);

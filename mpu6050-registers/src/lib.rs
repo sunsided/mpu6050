@@ -1,6 +1,7 @@
 //! # MPU-6050 registers
 //!
-//! A typed map of all registers in the MPU-6000/MPU-6050 register map, revision 4.0.
+//! A typed map of all registers in the MPU-6000/MPU-6050 register map, revision 4.0, plus the
+//! hardware offset registers, which the map does not list (see [`XaOffsH`]).
 //! Each register is a type with its address and its fields. Registers with fields use
 //! [`bitfield_struct`]. Registers that hold one byte of a larger value wrap a `u8`.
 //!
@@ -134,6 +135,7 @@ mod data;
 mod fifo;
 mod i2c_master;
 mod interrupt;
+mod offset;
 mod power;
 mod types;
 
@@ -142,6 +144,7 @@ pub use data::*;
 pub use fifo::*;
 pub use i2c_master::*;
 pub use interrupt::*;
+pub use offset::*;
 pub use power::*;
 pub use types::*;
 
