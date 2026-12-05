@@ -21,7 +21,7 @@ embedded-hal-bus = "0.3.0"
 fake-bus = "0.1.0"
 hardware-registers = "0.5.0"
 proptest = "1.11.0"
-mpu6050-registers = { version = "0.1.1", path = "mpu6050-registers" }
+mpu6050-registers = { version = "0.2.0", path = "mpu6050-registers" }
 # Path only: a dev-dependency without a version is dropped on publish, so the unpublished
 # model never has to be on crates.io.
 mpu6050-sim = { path = "mpu6050-sim" }
