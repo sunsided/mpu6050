@@ -19,7 +19,9 @@ macro_rules! define_driver {
         [$($async:tt)?],
         [$($await:tt)*]
     ) => {
+        use $crate::calibration::{Gravity, Mean, Offsets};
         use $crate::config::Config;
+        use core::num::NonZeroU16;
         use $crate::fifo::{FIFO_SIZE, FifoConfig, MAX_PACKET_LEN};
         use $crate::interface::{I2cInterface, SPI_READ, SpiInterface, sealed::Sealed};
         use $crate::sample::{RAW_SAMPLE_LEN, RawSample, Sample};
@@ -29,7 +31,8 @@ macro_rules! define_driver {
         use mpu6050_registers::{
             AccelConfig, AccelFullScale, AccelXoutH, DlpfConfig, FifoCountH, FifoEn, FifoRW,
             GyroConfig, GyroFullScale, IntStatus, MPU6050_WHO_AM_I, PwrMgmt1, Register,
-            SelfTestX, SignalPathReset, SmplrtDiv, UserCtrl, WhoAmI, WritableRegister,
+            SelfTestX, SignalPathReset, SmplrtDiv, UNFILTERED_GYRO_RATE_HZ, UserCtrl, WhoAmI,
+            WritableRegister, XaOffsH, XgOffsUsrH,
         };
 
         /// Register access over a bus: [`I2cInterface`] or [`SpiInterface`].
@@ -105,6 +108,8 @@ macro_rules! define_driver {
             accel_range: AccelFullScale,
             /// Gyroscope range for [`read_sample`](Self::read_sample).
             gyro_range: GyroFullScale,
+            /// Sample rate of the last [`init`](Self::init) or reset, in Hz.
+            sample_rate_hz: u32,
             /// The sources of the FIFO since [`fifo_start`](Self::fifo_start). `None` while
             /// the driver did not start the FIFO.
             fifo: Option<FifoConfig>,
@@ -119,6 +124,7 @@ macro_rules! define_driver {
                     bus,
                     accel_range: AccelFullScale::G2,
                     gyro_range: GyroFullScale::Dps250,
+                    sample_rate_hz: UNFILTERED_GYRO_RATE_HZ,
                     fifo: None,
                     fifo_overflowed: false,
                 }
@@ -247,6 +253,7 @@ macro_rules! define_driver {
 
                 self.accel_range = AccelFullScale::G2;
                 self.gyro_range = GyroFullScale::Dps250;
+                self.sample_rate_hz = UNFILTERED_GYRO_RATE_HZ;
                 self.fifo = None;
                 self.fifo_overflowed = false;
 
@@ -292,6 +299,7 @@ macro_rules! define_driver {
 
                 self.accel_range = config.accel_range;
                 self.gyro_range = config.gyro_range;
+                self.sample_rate_hz = config.sample_rate_hz();
 
                 Ok(())
             }
@@ -326,6 +334,79 @@ macro_rules! define_driver {
                 let raw = self.read_raw() $($await)* ?;
 
                 Ok(self.scale(&raw))
+            }
+
+            /// Reads the hardware offset registers.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails.
+            pub $($async)? fn read_offsets(&mut self) -> Result<Offsets, Error<B::Error>> {
+                let mut accel = [0; 6];
+                let mut gyro = [0; 6];
+                self.bus.read_registers(XaOffsH::ADDRESS, &mut accel) $($await)* ?;
+                self.bus.read_registers(XgOffsUsrH::ADDRESS, &mut gyro) $($await)* ?;
+
+                Ok(Offsets::from_be_bytes(accel, gyro))
+            }
+
+            /// Writes the hardware offset registers, for example the result of an earlier
+            /// [`calibrate`](Self::calibrate) after [`init`](Self::init).
+            ///
+            /// Writes `offsets` as they are; to keep the reserved bit 0 of the accelerometer
+            /// offsets, write values that [`read_offsets`](Self::read_offsets) or
+            /// [`calibrate`](Self::calibrate) returned on this device.
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails. The offsets can then be partly
+            /// written.
+            pub $($async)? fn write_offsets(&mut self, offsets: &Offsets) -> Result<(), Error<B::Error>> {
+                let (accel, gyro) = offsets.to_be_bytes();
+                for (register, byte) in (XaOffsH::ADDRESS..).zip(accel) {
+                    self.bus.write_register(register, byte) $($await)* ?;
+                }
+
+                for (register, byte) in (XgOffsUsrH::ADDRESS..).zip(gyro) {
+                    self.bus.write_register(register, byte) $($await)* ?;
+                }
+
+                Ok(())
+            }
+
+            /// Calibrates the offsets: averages `samples` samples at rest, corrects the
+            /// offset registers so that the averages become the values of `gravity`, and
+            /// returns the new offsets.
+            ///
+            /// Call it after [`init`](Self::init), with the device at rest and the axis of
+            /// `gravity` vertical. Reads one sample per sample period, so 500 samples at the
+            /// default 100 Hz take 5 s. A second call refines the result. The offsets are lost
+            /// at the next reset: store them and write them with
+            /// [`write_offsets`](Self::write_offsets).
+            ///
+            /// # Errors
+            ///
+            /// Returns [`Error::Bus`] if a transfer fails. The offsets can then be partly
+            /// written.
+            pub $($async)? fn calibrate<D: $delay>(
+                &mut self,
+                gravity: Gravity,
+                samples: NonZeroU16,
+                delay: &mut D,
+            ) -> Result<Offsets, Error<B::Error>> {
+                let period_us = 1_000_000_u32.checked_div(self.sample_rate_hz).unwrap_or(1_000);
+                let mut mean = Mean::default();
+                for _ in 0..samples.get() {
+                    delay.delay_us(period_us) $($await)*;
+                    let sample = self.read_sample() $($await)* ?;
+                    mean.add(&sample);
+                }
+
+                let (accel_error, gyro_error) = mean.errors(samples.get(), gravity);
+                let offsets = self.read_offsets() $($await)* ?.corrected(accel_error, gyro_error);
+                self.write_offsets(&offsets) $($await)* ?;
+
+                Ok(offsets)
             }
 
             /// Runs the self-test of all axes and compares the responses with the factory

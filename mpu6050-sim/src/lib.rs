@@ -19,6 +19,9 @@
 //! - self-test: while the self-test bit of an axis is set, reads of its data registers add
 //!   the response of [`Mpu6050Model::set_self_test_response`] (0 by default, a failing
 //!   device);
+//! - the hardware offset registers: reads of the data registers add the offsets, scaled to
+//!   the configured range. A reset restores the factory accelerometer offsets of
+//!   [`Mpu6050Model::set_factory_accel_offsets`] and clears the gyroscope offsets;
 //! - the FIFO: with `USER_CTRL.FIFO_EN`, each sample appends the sources of `FIFO_EN` in
 //!   register order. A full FIFO drops its oldest bytes and sets `FIFO_OFLOW_INT`. A read of
 //!   `FIFO_COUNT_H` latches the count for `FIFO_COUNT_L`, `FIFO_R_W` does not move the
@@ -39,7 +42,7 @@
 //! ## Not modelled
 //!
 //! Sampling, filters and the sample rate, the auxiliary I²C master and its FIFO data,
-//! the self-test response in the FIFO, motion detection, the offset registers, the `INT` pin, and read-only
+//! the self-test response and the offsets in the FIFO, motion detection, the `INT` pin, and read-only
 //! registers: every register accepts writes.
 
 mod bus;
@@ -81,6 +84,9 @@ enum SpiPhase {
 /// Bit 7 of the first SPI byte: set for a read, clear for a write.
 const SPI_READ: u8 = 0x80;
 
+/// `XA_OFFS_H`: the first of the six accelerometer offset registers.
+const ACCEL_OFFSET_REGISTER: u8 = 0x06;
+
 /// `SELF_TEST_X` to `SELF_TEST_A`: the factory trim codes, which a reset keeps.
 const FACTORY_REGISTERS: [u8; 4] = [0x0D, 0x0E, 0x0F, 0x10];
 
@@ -107,6 +113,8 @@ pub struct Mpu6050Model {
     fifo: Fifo,
     /// The self-test response in LSB, accelerometer X, Y, Z, then gyroscope X, Y, Z.
     self_test_response: ([i16; 3], [i16; 3]),
+    /// The factory accelerometer offsets, which a reset restores.
+    factory_accel_offsets: [i16; 3],
 }
 
 impl Default for Mpu6050Model {
@@ -130,6 +138,7 @@ impl Mpu6050Model {
             faults: Faults::default(),
             fifo: Fifo::default(),
             self_test_response: ([0; 3], [0; 3]),
+            factory_accel_offsets: [0; 3],
         };
         model.reset_registers();
 
@@ -207,6 +216,22 @@ impl Mpu6050Model {
     /// self-test fails.
     pub fn set_self_test_response(&mut self, accel: [i16; 3], gyro: [i16; 3]) {
         self.self_test_response = (accel, gyro);
+    }
+
+    /// Sets the factory accelerometer offsets, at 2048 LSB per g, and writes them to the
+    /// offset registers. A reset restores them.
+    pub fn set_factory_accel_offsets(&mut self, offsets: [i16; 3]) {
+        self.factory_accel_offsets = offsets;
+        self.write_factory_accel_offsets();
+    }
+
+    /// Writes the factory accelerometer offsets to `XA_OFFS_H` to `ZA_OFFS_L_TC`.
+    fn write_factory_accel_offsets(&mut self) {
+        let [x, y, z] = self.factory_accel_offsets;
+        let bytes = [x, y, z].into_iter().flat_map(i16::to_be_bytes);
+        for (register, byte) in (ACCEL_OFFSET_REGISTER..).zip(bytes) {
+            self.set_register(register, byte);
+        }
     }
 
     /// Returns the number of bytes in the FIFO, without the side effects of a bus read.
@@ -363,12 +388,13 @@ impl Mpu6050Model {
         self.faults.pass_read(value)
     }
 
-    /// Returns a register as the device sends it: a data register of an axis in self-test
-    /// includes the self-test response.
+    /// Returns a register as the device sends it: a data register includes the offset of its
+    /// axis and, in self-test, the self-test response.
     fn data_register(&self, register: u8) -> u8 {
-        let Some(response) = self.self_test_offset(register) else {
+        let response = self.output_adjustment(register);
+        if response == 0 {
             return self.register(register);
-        };
+        }
 
         // The data words start at the odd address 0x3B: the high byte is at the odd address.
         let high = if register & 1 == 1 {
@@ -386,21 +412,46 @@ impl Mpu6050Model {
         }
     }
 
-    /// Returns the self-test response for a data register whose axis is in self-test.
-    fn self_test_offset(&self, register: u8) -> Option<i16> {
+    /// Returns what the device adds to the output of a data register, in LSB of the
+    /// configured range: the offset of its axis, plus the self-test response while the
+    /// self-test of the axis is on. 0 for other registers.
+    fn output_adjustment(&self, register: u8) -> i16 {
         let gyro = GyroConfig::from(self.register(GyroConfig::ADDRESS));
         let accel = AccelConfig::from(self.register(AccelConfig::ADDRESS));
         let ([ax, ay, az], [gx, gy, gz]) = self.self_test_response;
+        let (self_test, response, offset_register) = match register {
+            0x3B | 0x3C => (accel.xa_st(), ax, 0x06),
+            0x3D | 0x3E => (accel.ya_st(), ay, 0x08),
+            0x3F | 0x40 => (accel.za_st(), az, 0x0A),
+            0x43 | 0x44 => (gyro.xg_st(), gx, 0x13),
+            0x45 | 0x46 => (gyro.yg_st(), gy, 0x15),
+            0x47 | 0x48 => (gyro.zg_st(), gz, 0x17),
+            _ => return 0,
+        };
+        let offset = i32::from(i16::from_be_bytes([
+            self.register(offset_register),
+            self.register(offset_register.wrapping_add(1)),
+        ]));
+        let offset = if offset_register < 0x13 {
+            // 2048 LSB/g in the register, 16384 LSB/g at ±2 g, halved per range step.
+            (offset & !1)
+                .saturating_mul(8)
+                .checked_shr(u32::from(accel.afs_sel().into_bits()))
+        } else {
+            // 32.8 LSB/(°/s) in the register, 131 LSB/(°/s) at ±250 °/s, halved per step.
+            offset
+                .saturating_mul(1310)
+                .checked_div(328)
+                .and_then(|value| value.checked_shr(u32::from(gyro.fs_sel().into_bits())))
+        };
+        let response = if self_test {
+            i32::from(response)
+        } else {
+            0_i32
+        };
+        let total = offset.unwrap_or(0_i32).saturating_add(response);
 
-        match register {
-            0x3B | 0x3C => accel.xa_st().then_some(ax),
-            0x3D | 0x3E => accel.ya_st().then_some(ay),
-            0x3F | 0x40 => accel.za_st().then_some(az),
-            0x43 | 0x44 => gyro.xg_st().then_some(gx),
-            0x45 | 0x46 => gyro.yg_st().then_some(gy),
-            0x47 | 0x48 => gyro.zg_st().then_some(gz),
-            _ => None,
-        }
+        i16::try_from(total.clamp(i32::from(i16::MIN), i32::from(i16::MAX))).unwrap_or(0)
     }
 
     /// Writes a register over the bus: logs it, and resets the device on `DEVICE_RESET`.
@@ -444,6 +495,7 @@ impl Mpu6050Model {
         }
 
         self.fifo.clear();
+        self.write_factory_accel_offsets();
         self.set_register(PwrMgmt1::ADDRESS, PwrMgmt1::new().into());
         self.set_register(WhoAmI::ADDRESS, MPU6050_WHO_AM_I);
     }

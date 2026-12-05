@@ -74,6 +74,30 @@
 //! # Ok::<(), mpu6050_ng::Error<embedded_hal::i2c::ErrorKind>>(())
 //! ```
 //!
+//! ## Calibration
+//!
+//! [`Mpu6050::calibrate`] measures the error at rest and writes the hardware offset
+//! registers, so the device itself reports 0 °/s and exactly 1 g along the vertical axis.
+//! A reset clears the offsets: keep the returned [`Offsets`] and write them with
+//! [`Mpu6050::write_offsets`] after each [`init`](Mpu6050::init).
+//!
+//! ```
+//! # use core::cell::RefCell;
+//! # use mpu6050_sim::{FakeDelay, FakeI2c, Mpu6050Model};
+//! use core::num::NonZeroU16;
+//! use mpu6050_ng::{Config, Gravity, Mpu6050};
+//! # let model = RefCell::new(Mpu6050Model::new());
+//! # let (i2c, mut delay) = (FakeI2c::new(&model), FakeDelay::new(&model));
+//! # let mut imu = Mpu6050::new(i2c, 0x68);
+//!
+//! imu.init(&Config::default(), &mut delay)?;
+//! let samples = NonZeroU16::new(500).expect("not zero");
+//! let offsets = imu.calibrate(Gravity::ZUp, samples, &mut delay)?;
+//! // Later, after the next `init`:
+//! imu.write_offsets(&offsets)?;
+//! # Ok::<(), mpu6050_ng::Error<embedded_hal::i2c::ErrorKind>>(())
+//! ```
+//!
 //! ## Self-test
 //!
 //! [`Mpu6050::self_test`] moves the proof masses of all axes electrically and compares the
@@ -142,6 +166,7 @@
 #[cfg_attr(docsrs, doc(cfg(feature = "async")))]
 pub mod asynch;
 mod blocking;
+mod calibration;
 mod config;
 mod driver;
 mod error;
@@ -158,6 +183,7 @@ mod verification;
 mod readme_doctests {}
 
 pub use blocking::{Interface, Mpu6050};
+pub use calibration::{Gravity, Offsets};
 pub use config::Config;
 pub use error::Error;
 pub use fifo::{FIFO_SIZE, FifoConfig};

@@ -9,8 +9,9 @@
 #![no_main]
 
 use core::cell::RefCell;
+use core::num::NonZeroU16;
 use libfuzzer_sys::fuzz_target;
-use mpu6050_ng::{Config, Error, FifoConfig, Mpu6050, RawSample};
+use mpu6050_ng::{Config, Error, FifoConfig, Gravity, Mpu6050, RawSample};
 use mpu6050_sim::{FakeDelay, FakeI2c, Mpu6050Model};
 
 /// Address of `ACCEL_XOUT_H`, the first of the 14 data registers.
@@ -25,8 +26,18 @@ const USER_CTRL: u8 = 0x6A;
 /// `USER_CTRL.I2C_IF_DIS`: an MPU-6000 with this bit set ignores I²C.
 const I2C_IF_DIS: u8 = 0x10;
 
-/// Returns a model whose registers hold `registers`, from address 0 on. `I2C_IF_DIS` stays
-/// clear: with it, the device leaves the I²C bus, and every transfer fails by design.
+/// The offset registers: accelerometer `0x06` to `0x0B`, gyroscope `0x13` to `0x18`.
+const OFFSET_REGISTERS: [u8; 12] = [
+    0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18,
+];
+
+/// `GYRO_CONFIG` and `ACCEL_CONFIG`, whose bits 7 to 5 start the self-test.
+const SELF_TEST_CONFIG_REGISTERS: [u8; 2] = [0x1B, 0x1C];
+
+/// Returns a model whose registers hold `registers`, from address 0 on, with three
+/// exceptions. `I2C_IF_DIS` stays clear: with it, the device leaves the I²C bus, and every
+/// transfer fails by design. The offsets stay 0 and the self-test bits clear: the device adds
+/// both to its outputs, and the burst check compares the outputs with the register file.
 fn model_with(registers: &[u8]) -> RefCell<Mpu6050Model> {
     let mut model = Mpu6050Model::new();
     for (register, &value) in (0..=u8::MAX).zip(registers) {
@@ -35,6 +46,14 @@ fn model_with(registers: &[u8]) -> RefCell<Mpu6050Model> {
 
     let user_ctrl = model.register(USER_CTRL);
     model.set_register(USER_CTRL, user_ctrl & !I2C_IF_DIS);
+    for register in OFFSET_REGISTERS {
+        model.set_register(register, 0);
+    }
+
+    for register in SELF_TEST_CONFIG_REGISTERS {
+        let config = model.register(register);
+        model.set_register(register, config & 0x1F);
+    }
 
     RefCell::new(model)
 }
@@ -71,6 +90,9 @@ fn check_init(model: &RefCell<Mpu6050Model>) {
     imu.data_ready().unwrap();
     imu.read_sample().unwrap();
     imu.self_test(&mut FakeDelay::new(model)).unwrap();
+    let samples = NonZeroU16::new(4).unwrap();
+    imu.calibrate(Gravity::ZUp, samples, &mut FakeDelay::new(model))
+        .unwrap();
 }
 
 /// Feeds `bytes` as samples through the FIFO and checks that they come back in order.

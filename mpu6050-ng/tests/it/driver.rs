@@ -5,9 +5,10 @@
 //! awaits the call in the async variant.
 
 use core::cell::RefCell;
+use core::num::NonZeroU16;
 use embedded_hal::i2c::{ErrorKind, NoAcknowledgeSource};
 use mpu6050_ng::registers::{AccelFullScale, IntPinCfg};
-use mpu6050_ng::{Config, Error, FifoConfig, RawSample, SELF_TEST_TOLERANCE_PERCENT};
+use mpu6050_ng::{Config, Error, FifoConfig, Gravity, RawSample, SELF_TEST_TOLERANCE_PERCENT};
 use mpu6050_sim::{FakeDelay, FakeI2c, FakeSpi, Mpu6050Model};
 
 /// Device address that the tests use: `AD0` low.
@@ -373,6 +374,37 @@ driver_tests! {
 
         assert!(!report.passed(SELF_TEST_TOLERANCE_PERCENT));
         assert_eq!(report.gyro_change_percent, [Some(-100.0); 3]);
+    }
+
+    /// Checks that a calibration moves the outputs to 0 °/s and to 1 g on the vertical axis,
+    /// that it keeps bit 0 of the factory accelerometer offsets, and that the offsets survive
+    /// a new `init` only through `write_offsets`.
+    calibrate_zeroes_the_errors {
+        let model = RefCell::new(Mpu6050Model::new());
+        model.borrow_mut().set_factory_accel_offsets([101, -40, 1001]);
+        let mut imu = Driver::new(FakeI2c::new(&model), ADDRESS);
+        let mut delay = FakeDelay::new(&model);
+        aw!(imu.init(&Config::default(), &mut delay)).unwrap();
+        // The sensor errors, in LSB at ±2 g and ±250 °/s, before the offsets.
+        model.borrow_mut().set_sample([-500, 300, 7_384], 0, [40, -80, 12]);
+        let factory = aw!(imu.read_offsets()).unwrap();
+
+        let samples = NonZeroU16::new(8).unwrap();
+        let offsets = aw!(imu.calibrate(Gravity::ZUp, samples, &mut delay)).unwrap();
+
+        let sample = aw!(imu.read_sample()).unwrap();
+        for (value, expected) in sample.accel_g.into_iter().zip([0.0, 0.0, 1.0]) {
+            assert!((value - expected).abs() < 0.002, "accel {:?}", sample.accel_g);
+        }
+
+        assert!(sample.gyro_dps.iter().all(|value| value.abs() < 0.05), "{:?}", sample.gyro_dps);
+        let bit_zero = |accel: [i16; 3]| accel.map(|offset| offset & 1);
+        assert_eq!(bit_zero(offsets.accel), bit_zero(factory.accel));
+
+        aw!(imu.init(&Config::default(), &mut delay)).unwrap();
+        assert_eq!(aw!(imu.read_offsets()), Ok(factory), "reset restores the factory offsets");
+        aw!(imu.write_offsets(&offsets)).unwrap();
+        assert_eq!(aw!(imu.read_offsets()), Ok(offsets));
     }
 
     /// Checks register access by type.
