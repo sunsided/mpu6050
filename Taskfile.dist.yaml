@@ -1,13 +1,21 @@
 # https://taskfile.dev
+# Keep `ci` in sync with .github/workflows/ci.yml: same checks, same flags.
 version: '3'
 
 vars:
+  # Prefer cargo-nextest when installed; fall back to cargo test.
+  NEXTEST:
+    sh: cargo nextest --version >/dev/null 2>&1 && echo yes || echo no
+  # Branching model checked by lint:branch: github (main + feature/) or gitflow.
+  BRANCH_FLOW: github
   # Cortex-M0+ (RP2040, no atomics), Cortex-M4F (STM32F4, nRF52), RISC-V (ESP32-C3).
   EMBEDDED_TARGETS: thumbv6m-none-eabi thumbv7em-none-eabihf riscv32imc-unknown-none-elf
   # The no_std crates; mpu6050-sim is host-only test support.
   EMBEDDED_CRATES: -p mpu6050-registers -p mpu6050-ng
-  MSRV:
-    sh: cargo metadata --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "mpu6050-ng") | .rust_version'
+
+env:
+  # Newer nextest fails when a crate has no tests; warn instead (ignored by older versions).
+  NEXTEST_NO_TESTS: warn
 
 tasks:
   default:
@@ -16,16 +24,12 @@ tasks:
     silent: true
 
   build:
-    desc: Build the workspace for the host
-    preconditions: &cargo
-      - sh: command -v cargo
-        msg: "cargo not found — install Rust from https://rustup.rs/"
+    desc: Build all targets in the workspace for the host
     cmds:
-      - cargo build --workspace --all-targets --all-features
+      - cargo build --workspace --all-targets --all-features {{.CLI_ARGS}}
 
   build:embedded:
     desc: Build the no_std crates for the embedded targets used in CI
-    preconditions: *cargo
     cmds:
       - for: { var: EMBEDDED_TARGETS, split: ' ' }
         cmd: |
@@ -36,77 +40,94 @@ tasks:
     desc: Build the no_std crates for the Xtensa ESP32 (needs the esp toolchain from espup)
     preconditions:
       - sh: rustup toolchain list | grep -q '^esp'
-        msg: "esp toolchain not found — cargo install espup && espup install"
+        msg: "esp toolchain not found - cargo install espup && espup install"
     cmds:
       - cargo +esp build {{.EMBEDDED_CRATES}} --all-features --target xtensa-esp32-none-elf -Zbuild-std=core
 
-  msrv:
-    desc: Check the no_std crates with the minimum supported Rust version
-    preconditions: *cargo
-    cmds:
-      - rustup toolchain list | grep -q '^{{.MSRV}}' || rustup toolchain install {{.MSRV}} --profile minimal
-      - cargo +{{.MSRV}} check {{.EMBEDDED_CRATES}} --all-features
-
   test:
-    desc: Run all tests with all features (pass extra args after --)
-    preconditions: *cargo
+    desc: Run tests (nextest if installed, cargo test otherwise), then doctests
     cmds:
-      - cargo test --workspace --all-features {{.CLI_ARGS}}
+      - cmd: cargo nextest run --workspace --all-features {{.CLI_ARGS}}
+        if: '[ "{{.NEXTEST}}" = "yes" ]'
+      - cmd: cargo test --workspace --all-targets --all-features {{.CLI_ARGS}}
+        if: '[ "{{.NEXTEST}}" = "no" ]'
+      - task: test:doc
 
-  test:matrix:
-    desc: Run all tests with default, all and no default features, as CI does
-    preconditions: *cargo
+  test:doc:
+    desc: Run doctests (nextest does not run them)
+    aliases: [test:docs]
+    cmds:
+      - cargo test --workspace --all-features --doc
+
+  test:features:
+    desc: Run the tests with default and without default features (blocking driver only)
     cmds:
       - cargo test --workspace
-      - cargo test --workspace --all-features
       - cargo test --workspace --no-default-features
 
-  coverage:
-    desc: Measure test coverage and open the HTML report
-    preconditions:
-      - sh: command -v cargo-llvm-cov
-        msg: "cargo-llvm-cov not found — cargo install cargo-llvm-cov (needs: rustup component add llvm-tools)"
-    cmds:
-      - cargo llvm-cov --workspace --all-features --open
-
   fmt:
-    desc: Format all sources
+    desc: Format all Rust sources
     aliases: [format]
-    preconditions: *cargo
     cmds:
       - cargo fmt --all
 
   fmt:check:
     desc: Check formatting without modifying files
-    preconditions: *cargo
     cmds:
       - cargo fmt --all --check
 
   lint:
-    desc: Run clippy with warnings as errors
-    preconditions: *cargo
+    desc: Run all linters
+    cmds:
+      - task: lint:clippy
+      - task: lint:separators
+      - task: lint:typos
+      - task: lint:actions
+
+  lint:clippy:
+    desc: Clippy (pedantic, warnings as errors)
     cmds:
       - cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   lint:fix:
-    desc: Apply clippy fixes, then format
+    desc: Auto-fix clippy findings and typos, then format (review the diff)
     aliases: [fix]
-    preconditions: *cargo
     cmds:
       - cargo clippy --workspace --all-targets --all-features --fix --allow-dirty --allow-staged
+      - typos --write-changes
       - task: fmt
 
-  spell:
-    desc: Check spelling
-    preconditions:
-      - sh: command -v codespell
-        msg: "codespell not found — pipx install codespell"
+  lint:separators:
+    desc: Fail on `// ----` style separator comments (split the file into modules instead)
     cmds:
-      - codespell
+      - "! grep -rnE --include='*.rs' --exclude-dir=target --exclude-dir=.git '^[[:space:]]*//+[[:space:]]*[-=*#~_/]{4,}' ."
 
-  docs:
-    desc: Build the documentation with private items (warnings as errors)
-    preconditions: *cargo
+  lint:typos:
+    desc: Spell-check code and docs
+    preconditions:
+      - sh: command -v typos
+        msg: "typos not found - cargo install --locked typos-cli"
+    cmds:
+      - typos
+
+  lint:branch:
+    desc: Check the branch name against the branching model (BRANCH=..., default current)
+    cmds:
+      - sh scripts/check-branch.sh "{{.BRANCH}}" "{{.BRANCH_FLOW}}"
+
+  lint:actions:
+    desc: Lint GitHub Actions workflows (actionlint + zizmor)
+    preconditions:
+      - sh: command -v uvx
+        msg: "uvx not found - https://docs.astral.sh/uv/getting-started/installation/"
+    cmds:
+      # Run through uvx, not a local install: the snap build cannot read repos outside $HOME.
+      - uvx --from actionlint-py actionlint
+      - uvx zizmor .github/
+
+  doc:
+    desc: Build docs including private items, warnings as errors
+    aliases: [docs]
     env:
       RUSTDOCFLAGS: -D warnings
     cmds:
@@ -114,25 +135,35 @@ tasks:
 
   docs:open:
     desc: Build the documentation and open it in the browser
-    preconditions: *cargo
     cmds:
       - cargo doc --workspace --all-features --no-deps --open
 
-  check:
-    desc: Run all static checks
+  msrv:
+    desc: Check every crate on its declared rust-version
+    preconditions:
+      - sh: cargo hack --version
+        msg: "cargo-hack not found - cargo install --locked cargo-hack"
     cmds:
-      - task: fmt:check
-      - task: lint
-      - task: spell
-      - task: docs
+      - cargo hack check --rust-version --workspace --all-targets --ignore-private
 
-  ci:
-    desc: Run the full CI sequence locally
+  semver:
+    desc: Check published library crates for semver violations
+    preconditions:
+      - sh: cargo semver-checks --version
+        msg: "cargo-semver-checks not found - cargo install --locked cargo-semver-checks"
     cmds:
-      - task: check
-      - task: test:matrix
-      - task: build:embedded
-      - task: msrv
+      - cargo semver-checks --workspace
+
+  coverage:
+    desc: Coverage report (lcov.info, gitignored; HTML with -- --html)
+    preconditions:
+      - sh: cargo llvm-cov --version
+        msg: "cargo-llvm-cov not found - cargo install --locked cargo-llvm-cov"
+    cmds:
+      - cmd: cargo llvm-cov nextest --workspace --all-features --lcov --output-path lcov.info {{.CLI_ARGS}}
+        if: '[ "{{.NEXTEST}}" = "yes" ]'
+      - cmd: cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info {{.CLI_ARGS}}
+        if: '[ "{{.NEXTEST}}" = "no" ]'
 
   release:dry-run:
     desc: Show what a release would do (LEVEL=patch|minor|major or an exact version)
@@ -140,7 +171,7 @@ tasks:
       vars: [LEVEL]
     preconditions: &cargo-release
       - sh: command -v cargo-release
-        msg: "cargo-release not found — cargo install cargo-release"
+        msg: "cargo-release not found - cargo install cargo-release"
     cmds:
       - cargo release {{.LEVEL}} --workspace
 
@@ -153,10 +184,20 @@ tasks:
     cmds:
       - cargo release {{.LEVEL}} --workspace --execute
 
+  ci:
+    desc: Run the CI checks locally (mirrors .github/workflows/ci.yml)
+    cmds:
+      - task: lint:branch
+      - task: fmt:check
+      - task: lint
+      - task: doc
+      - task: test
+      - task: test:features
+      - task: build:embedded
+      - task: msrv
+
   clean:
-    desc: Remove build artifacts
-    preconditions: *cargo
-    status:
-      - test ! -d target
+    desc: Remove build output
     cmds:
       - cargo clean
+      - rm -f lcov.info
