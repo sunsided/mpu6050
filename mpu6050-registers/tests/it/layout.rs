@@ -111,6 +111,23 @@ fn addresses() {
     assert_eq!(WhoAmI::ADDRESS, 0x75);
 }
 
+/// Checks that the `hardware-registers` address matches the crate's own address.
+#[test]
+fn hardware_register_addresses() {
+    assert_eq!(
+        *<WhoAmI as hardware_registers::Register<_, _>>::REGISTER_ADDRESS,
+        WhoAmI::ADDRESS
+    );
+    assert_eq!(
+        *<PwrMgmt1 as hardware_registers::Register<_, _>>::REGISTER_ADDRESS,
+        PwrMgmt1::ADDRESS
+    );
+    assert_eq!(
+        *<FifoRW as hardware_registers::Register<_, _>>::REGISTER_ADDRESS,
+        FifoRW::ADDRESS
+    );
+}
+
 /// Checks that reserved codes survive a round trip.
 #[test]
 fn reserved_codes_round_trip() {

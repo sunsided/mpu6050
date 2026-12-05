@@ -77,6 +77,15 @@ macro_rules! readable_register {
 
         impl $crate::prelude::HardwareRegister<$crate::prelude::R1> for $type {}
 
+        impl ::hardware_registers::Register<$crate::prelude::RegisterAddress8, $crate::prelude::R1>
+            for $type
+        {
+            type Backing = u8;
+
+            const REGISTER_ADDRESS: $crate::prelude::RegisterAddress8 =
+                $crate::prelude::RegisterAddress8::new($addr);
+        }
+
         impl
             $crate::prelude::I2CRegister<
                 $crate::prelude::DeviceAddress7,
@@ -84,12 +93,8 @@ macro_rules! readable_register {
                 $crate::prelude::R1,
             > for $type
         {
-            type Backing = u8;
-
             const DEFAULT_DEVICE_ADDRESS: $crate::prelude::DeviceAddress7 =
                 $crate::prelude::DeviceAddress7::new($crate::DEFAULT_DEVICE_ADDRESS);
-            const REGISTER_ADDRESS: $crate::prelude::RegisterAddress8 =
-                $crate::prelude::RegisterAddress8::new($addr);
         }
 
         bit_conversions!($type);
